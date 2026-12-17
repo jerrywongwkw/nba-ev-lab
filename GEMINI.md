@@ -35,6 +35,7 @@ Basketball/
 - **No Blind Scanning**: 未經明確要求，禁止遍歷整個目錄或讀取未點名的檔案。
 - **Concise Output**: 省略寒暄、背景重述與冗長解釋。直接列出：1) 修改檔案與重點 2) 驗證指令。
 - **Fail Fast**: 執行指令或測試出錯時，先分析 Traceback 定位根因，禁止連續盲試超過 2 次。
+- **Agent Terminal Execution**: 後續所有 PowerShell、Python、Git 與測試指令，一律由 Antigravity 直接在終端機執行並回報結果，不要求使用者手動貼上執行。
 
 ## 4. Engineering & Quantitative Standards
 - **No Mock Data in Logic**: 禁止用寫死的假數據（Mock）掩蓋爬蟲或計算失敗；抓不到資料須明確拋出警告並使用安全的空結構或回退值（Graceful Fallback）。
