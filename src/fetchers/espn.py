@@ -53,23 +53,56 @@ def _to_et_date(utc_iso: str | None) -> str | None:
         return None
 
 
+def _parse_line_float(raw: Any) -> float | None:
+    if raw is None or raw == "":
+        return None
+    txt = str(raw).strip().upper()
+    if txt in {"PK", "EVEN"}:
+        return 0.0
+    txt = txt.lstrip("OU")
+    try:
+        return float(txt)
+    except ValueError:
+        return None
+
+
+def _parse_odds_int(raw: Any) -> int | None:
+    if raw is None or raw == "":
+        return None
+    txt = str(raw).strip().upper()
+    if txt == "EVEN":
+        return 100
+    try:
+        return int(float(txt))
+    except ValueError:
+        return None
+
+
 def _parse_pickcenter(pickcenter: list[dict[str, Any]]) -> list[dict[str, Any]]:
     books: list[dict[str, Any]] = []
     for entry in pickcenter or []:
         provider = (entry.get("provider") or {}).get("name")
         away_odds = entry.get("awayTeamOdds") or {}
         home_odds = entry.get("homeTeamOdds") or {}
+        ps_home_open = ((entry.get("pointSpread") or {}).get("home") or {}).get("open") or {}
+        tot_over_open = ((entry.get("total") or {}).get("over") or {}).get("open") or {}
+        ml_away_open = ((entry.get("moneyline") or {}).get("away") or {}).get("open") or {}
+        ml_home_open = ((entry.get("moneyline") or {}).get("home") or {}).get("open") or {}
         books.append(
             {
                 "provider": provider,
                 "details": entry.get("details"),
                 "spread": entry.get("spread"),
+                "open_spread": _parse_line_float(ps_home_open.get("line")),
                 "over_under": entry.get("overUnder"),
+                "open_over_under": _parse_line_float(tot_over_open.get("line")),
                 "over_odds": entry.get("overOdds"),
                 "under_odds": entry.get("underOdds"),
                 "away_ml": away_odds.get("moneyLine"),
+                "open_away_ml": _parse_odds_int(ml_away_open.get("odds")),
                 "away_spread_odds": away_odds.get("spreadOdds"),
                 "home_ml": home_odds.get("moneyLine"),
+                "open_home_ml": _parse_odds_int(ml_home_open.get("odds")),
                 "home_spread_odds": home_odds.get("spreadOdds"),
             }
         )

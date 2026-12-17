@@ -6,8 +6,69 @@ import math
 from typing import Any
 
 
+SPREAD_SIGMA = 13.0
+TOTAL_SIGMA = 18.5
+
+
 def _is_valid_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def norm_cdf(z: float) -> float:
+    """Standard normal cumulative distribution function."""
+    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+
+
+def norm_ppf(p: float) -> float:
+    """Inverse standard normal CDF (Acklam rational approximation, accurate to ~1e-9)."""
+    if not (0.0 < p < 1.0):
+        raise ValueError(f"Probability must be in (0, 1), got {p!r}")
+    a = [
+        -3.969683028665376e01,
+        2.209460984245205e02,
+        -2.759285104469687e02,
+        1.383577518672690e02,
+        -3.066479806614716e01,
+        2.506628277459239e00,
+    ]
+    b = [
+        -5.447609879822406e01,
+        1.615858368580409e02,
+        -1.556989798598866e02,
+        6.680131188771972e01,
+        -1.328068155288572e01,
+    ]
+    c = [
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e00,
+        -2.549732539343734e00,
+        4.374664141464968e00,
+        2.938163982698783e00,
+    ]
+    d = [
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e00,
+        3.754408661907416e00,
+    ]
+    p_low = 0.02425
+    p_high = 1.0 - p_low
+    if p < p_low:
+        q = math.sqrt(-2.0 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+            (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+        )
+    if p <= p_high:
+        q = p - 0.5
+        r = q * q
+        return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (
+            ((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0
+        )
+    q = math.sqrt(-2.0 * math.log(1.0 - p))
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+        (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+    )
 
 
 def american_to_decimal(odds: float | int | None, *, strict: bool = False) -> float | None:
@@ -249,6 +310,22 @@ def compute_expected_value(p_ref: float | None, decimal_odds: float | None) -> f
     return round((p * dec) - 1.0, 6)
 
 
+def compute_ev_with_push(
+    p_win: float | None,
+    p_loss: float | None,
+    decimal_odds: float | None,
+) -> float | None:
+    """Compute EV accounting for Push outcomes: EV = P_win * (decimal_odds - 1) - P_loss."""
+    if not (_is_valid_number(p_win) and _is_valid_number(p_loss) and _is_valid_number(decimal_odds)):
+        return None
+    pw = float(p_win)
+    pl = float(p_loss)
+    dec = float(decimal_odds)
+    if pw <= 0.0 or pl < 0.0 or pw + pl > 1.0 + 1e-6 or dec <= 1.0:
+        return None
+    return round(pw * (dec - 1.0) - pl, 6)
+
+
 def compute_kelly_fraction(
     p_ref: float | None,
     decimal_odds: float | None,
@@ -265,6 +342,84 @@ def compute_kelly_fraction(
         return 0.0
     full_kelly = ev / b
     return round(min(max_fraction, max(0.0, full_kelly * multiplier)), 6)
+
+
+def compute_kelly_with_push(
+    p_win: float | None,
+    p_loss: float | None,
+    decimal_odds: float | None,
+    *,
+    multiplier: float = 0.25,
+    max_fraction: float = 0.10,
+) -> float:
+    """Compute fractional Kelly stake with Push support: f* = EV / (decimal_odds - 1)."""
+    ev = compute_ev_with_push(p_win, p_loss, decimal_odds)
+    if ev is None or ev <= 0.0:
+        return 0.0
+    b = float(decimal_odds) - 1.0
+    if b <= 0.0:
+        return 0.0
+    return round(min(max_fraction, max(0.0, (ev / b) * multiplier)), 6)
+
+
+def spread_probs_with_push(
+    proj_home_margin: float,
+    home_spread: float,
+    *,
+    sigma: float = SPREAD_SIGMA,
+) -> dict[str, Any]:
+    """Compute away/home spread cover and push probabilities using continuity correction."""
+    is_int = abs(home_spread - round(home_spread)) < 1e-6
+    if is_int:
+        p_home_win = norm_cdf((proj_home_margin + home_spread - 0.5) / sigma)
+        p_away_win = 1.0 - norm_cdf((proj_home_margin + home_spread + 0.5) / sigma)
+        p_push = max(0.0, 1.0 - p_home_win - p_away_win)
+    else:
+        p_home_win = norm_cdf((proj_home_margin + home_spread) / sigma)
+        p_away_win = 1.0 - p_home_win
+        p_push = 0.0
+    hw_r = round(p_home_win, 6)
+    aw_r = round(p_away_win, 6) if is_int else round(1.0 - hw_r, 6)
+    push_r = round(max(0.0, 1.0 - hw_r - aw_r), 6) if is_int else 0.0
+    return {
+        "away_win": aw_r,
+        "home_win": hw_r,
+        "push": push_r,
+        "is_integer_line": is_int,
+    }
+
+
+def total_probs_with_push(
+    proj_total: float,
+    total_line: float,
+    *,
+    sigma: float = TOTAL_SIGMA,
+) -> dict[str, Any]:
+    """Compute Over/Under and Push probabilities for a game total line."""
+    is_int = abs(total_line - round(total_line)) < 1e-6
+    if is_int:
+        p_over = 1.0 - norm_cdf((total_line + 0.5 - proj_total) / sigma)
+        p_under = norm_cdf((total_line - 0.5 - proj_total) / sigma)
+    else:
+        p_over = 1.0 - norm_cdf((total_line - proj_total) / sigma)
+        p_under = 1.0 - p_over
+    ov_r = round(p_over, 6)
+    un_r = round(p_under, 6) if is_int else round(1.0 - ov_r, 6)
+    push_r = round(max(0.0, 1.0 - ov_r - un_r), 6) if is_int else 0.0
+    return {
+        "over_win": ov_r,
+        "under_win": un_r,
+        "push": push_r,
+        "is_integer_line": is_int,
+    }
+
+
+def pm_fair_spread_from_prob(p_home_win: float | None, *, sigma: float = SPREAD_SIGMA) -> float | None:
+    """Convert zero-vig home win probability into implied fair home spread via inverse normal CDF."""
+    if not _is_valid_number(p_home_win):
+        return None
+    p = min(0.99, max(0.01, float(p_home_win)))
+    return round(-sigma * norm_ppf(p), 2)
 
 
 def _select_book_lines(markets: dict[str, Any]) -> dict[str, Any]:
@@ -337,13 +492,60 @@ def _compute_ml_ev_block(
     }
 
 
+def _compute_two_way_push_ev(
+    probs: dict[str, Any] | None,
+    key_a: str,
+    key_b: str,
+    label_a: str,
+    label_b: str,
+    odds_a: float | int | None,
+    odds_b: float | int | None,
+) -> dict[str, Any]:
+    if not probs:
+        return {
+            label_a: None,
+            label_b: None,
+            "best": None,
+            "best_side": None,
+            "kelly_quarter": 0.0,
+        }
+    pa = probs.get(key_a)
+    pb = probs.get(key_b)
+    dec_a = american_to_decimal(odds_a)
+    dec_b = american_to_decimal(odds_b)
+    ev_a = compute_ev_with_push(pa, pb, dec_a)
+    ev_b = compute_ev_with_push(pb, pa, dec_b)
+
+    opts = []
+    if ev_a is not None:
+        opts.append((label_a, ev_a, compute_kelly_with_push(pa, pb, dec_a)))
+    if ev_b is not None:
+        opts.append((label_b, ev_b, compute_kelly_with_push(pb, pa, dec_b)))
+    if not opts:
+        return {
+            label_a: None,
+            label_b: None,
+            "best": None,
+            "best_side": None,
+            "kelly_quarter": 0.0,
+        }
+    best_side, best_ev, best_kelly = max(opts, key=lambda x: x[1])
+    return {
+        label_a: ev_a,
+        label_b: ev_b,
+        "best": best_ev,
+        "best_side": best_side,
+        "kelly_quarter": best_kelly,
+    }
+
+
 def evaluate_markets(
     markets: dict[str, Any],
     *,
     model_probs: dict[str, Any] | None = None,
     divergence_threshold: float = 0.035,
 ) -> dict[str, Any]:
-    """Compute bookmaker de-vig, PM fusion, divergence signals, ev_vs_pm, and ev_vs_model."""
+    """Compute bookmaker de-vig, PM fusion, divergence, ML/Spread/Total EVs with push support."""
     lines = _select_book_lines(markets)
     ml_mult = devig_multiplicative(lines["away_ml"], lines["home_ml"])
     ml_power = devig_power(lines["away_ml"], lines["home_ml"])
@@ -366,11 +568,78 @@ def evaluate_markets(
     ev_vs_pm = _compute_ml_ev_block(p_pm_fair, lines["away_ml"], lines["home_ml"])
     ev_vs_model = _compute_ml_ev_block(model_win_pair, lines["away_ml"], lines["home_ml"])
 
-    # Reference probabilities for candidate list (model spread + PM/Model ML)
+    # Spread analytics (Book de-vig, PM inverse-normal fair spread & EV, Model push-aware EV)
+    spread_devig = devig_multiplicative(lines["away_spread_odds"], lines["home_spread_odds"])
+    p_spread_book_fair = (
+        {"away": spread_devig["p_a"], "home": spread_devig["p_b"], "vig": spread_devig["vig"]}
+        if spread_devig
+        else None
+    )
+    pm_fair_home_spread = pm_fair_spread_from_prob((p_pm_fair or {}).get("home"))
+    pm_spread_probs = None
+    if p_pm_fair and lines["home_spread"] is not None and pm_fair_home_spread is not None:
+        pm_spread_probs = spread_probs_with_push(-pm_fair_home_spread, float(lines["home_spread"]))
+    ev_spread_vs_pm = _compute_two_way_push_ev(
+        pm_spread_probs,
+        "away_win",
+        "home_win",
+        "SPREAD_AWAY",
+        "SPREAD_HOME",
+        lines["away_spread_odds"],
+        lines["home_spread_odds"],
+    )
+
+    model_spread_probs = (model_probs or {}).get("spread_probs")
+    ev_spread_vs_model = _compute_two_way_push_ev(
+        model_spread_probs,
+        "away_win",
+        "home_win",
+        "SPREAD_AWAY",
+        "SPREAD_HOME",
+        lines["away_spread_odds"],
+        lines["home_spread_odds"],
+    )
+    spread_analytics = {
+        "home_spread": lines["home_spread"],
+        "away_spread_odds": lines["away_spread_odds"],
+        "home_spread_odds": lines["home_spread_odds"],
+        "p_book_fair": p_spread_book_fair,
+        "pm_fair_home_spread": pm_fair_home_spread,
+        "pm_probs": pm_spread_probs,
+        "model_probs": model_spread_probs,
+        "ev_spread_vs_pm": ev_spread_vs_pm,
+        "ev_spread_vs_model": ev_spread_vs_model,
+    }
+
+    # Total (O/U) analytics (Book de-vig, Model push-aware EV)
+    total_devig = devig_multiplicative(lines["over_odds"], lines["under_odds"])
+    p_total_book_fair = (
+        {"over": total_devig["p_a"], "under": total_devig["p_b"], "vig": total_devig["vig"]}
+        if total_devig
+        else None
+    )
+    model_total_probs = (model_probs or {}).get("total_probs")
+    ev_total_vs_model = _compute_two_way_push_ev(
+        model_total_probs,
+        "over_win",
+        "under_win",
+        "TOTAL_OVER",
+        "TOTAL_UNDER",
+        lines["over_odds"],
+        lines["under_odds"],
+    )
+    total_analytics = {
+        "over_under": lines["over_under"],
+        "over_odds": lines["over_odds"],
+        "under_odds": lines["under_odds"],
+        "p_book_fair": p_total_book_fair,
+        "model_probs": model_total_probs,
+        "ev_total_vs_model": ev_total_vs_model,
+    }
+
+    # Reference probabilities for candidate list (model spread/total + PM/Model ML)
     p_win_away = (model_win_pair or {}).get("away") or (p_pm_fair or {}).get("away")
     p_win_home = (model_win_pair or {}).get("home") or (p_pm_fair or {}).get("home")
-    p_spread_away = (model_probs or {}).get("p_model_away_spread")
-    p_spread_home = (model_probs or {}).get("p_model_home_spread")
 
     # Divergence between zero-vig prediction market and de-vigged traditional bookmaker
     divergence = None
@@ -391,19 +660,10 @@ def evaluate_markets(
         divergence_flag = "LOW_LIQUIDITY"
 
     candidates: list[dict[str, Any]] = []
-    bet_specs = [
+    for market_type, am_odds, p_ref in (
         ("ML_AWAY", lines["away_ml"], p_win_away),
         ("ML_HOME", lines["home_ml"], p_win_home),
-        ("SPREAD_AWAY", lines["away_spread_odds"], p_spread_away),
-        ("SPREAD_HOME", lines["home_spread_odds"], p_spread_home),
-    ]
-
-    total_devig = devig_multiplicative(lines["over_odds"], lines["under_odds"])
-    if total_devig:
-        bet_specs.append(("TOTAL_OVER", lines["over_odds"], total_devig["p_a"]))
-        bet_specs.append(("TOTAL_UNDER", lines["under_odds"], total_devig["p_b"]))
-
-    for market_type, am_odds, p_ref in bet_specs:
+    ):
         dec = american_to_decimal(am_odds)
         ev = compute_expected_value(p_ref, dec)
         kelly = compute_kelly_fraction(p_ref, dec)
@@ -418,6 +678,48 @@ def evaluate_markets(
                     "kelly_quarter": kelly,
                 }
             )
+
+    if model_spread_probs:
+        for market_type, am_odds, pw, pl in (
+            ("SPREAD_AWAY", lines["away_spread_odds"], model_spread_probs["away_win"], model_spread_probs["home_win"]),
+            ("SPREAD_HOME", lines["home_spread_odds"], model_spread_probs["home_win"], model_spread_probs["away_win"]),
+        ):
+            dec = american_to_decimal(am_odds)
+            ev = compute_ev_with_push(pw, pl, dec)
+            kelly = compute_kelly_with_push(pw, pl, dec)
+            if ev is not None:
+                candidates.append(
+                    {
+                        "market": market_type,
+                        "american_odds": am_odds,
+                        "decimal_odds": dec,
+                        "p_ref": pw,
+                        "p_push": model_spread_probs["push"],
+                        "ev": ev,
+                        "kelly_quarter": kelly,
+                    }
+                )
+
+    if model_total_probs:
+        for market_type, am_odds, pw, pl in (
+            ("TOTAL_OVER", lines["over_odds"], model_total_probs["over_win"], model_total_probs["under_win"]),
+            ("TOTAL_UNDER", lines["under_odds"], model_total_probs["under_win"], model_total_probs["over_win"]),
+        ):
+            dec = american_to_decimal(am_odds)
+            ev = compute_ev_with_push(pw, pl, dec)
+            kelly = compute_kelly_with_push(pw, pl, dec)
+            if ev is not None:
+                candidates.append(
+                    {
+                        "market": market_type,
+                        "american_odds": am_odds,
+                        "decimal_odds": dec,
+                        "p_ref": pw,
+                        "p_push": model_total_probs["push"],
+                        "ev": ev,
+                        "kelly_quarter": kelly,
+                    }
+                )
 
     best_pick = max(candidates, key=lambda c: c["ev"]) if candidates else None
     primary_ev = ev_vs_pm["best"] if ev_vs_pm["best"] is not None else (best_pick["ev"] if best_pick else None)
@@ -440,6 +742,8 @@ def evaluate_markets(
         "divergence_flag": divergence_flag,
         "ev_vs_pm": ev_vs_pm,
         "ev_vs_model": ev_vs_model,
+        "spread_analytics": spread_analytics,
+        "total_analytics": total_analytics,
         "ev_candidates": candidates,
         "best_market": primary_market,
         "best_ev": primary_ev,

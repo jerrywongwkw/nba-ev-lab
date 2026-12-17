@@ -61,14 +61,21 @@
 
     <section class="panel">
       <div class="panel-header">
-        <h2>今日盤口與三方勝率對比</h2>
+        <div class="panel-title-tabs">
+          <h2>今日盤口與三方勝率對比</h2>
+          <div class="market-tabs" id="market-tabs">
+            <button type="button" class="tab-btn active" data-tab="ML">獨贏 (ML)</button>
+            <button type="button" class="tab-btn" data-tab="SPREAD">讓分 (Spread)</button>
+            <button type="button" class="tab-btn" data-tab="TOTAL">大小分 (O/U)</button>
+          </div>
+        </div>
         <span id="games-count" class="mono muted">0 場</span>
       </div>
       <div class="table-wrap">
         <table class="data-table" id="games-table">
-          <thead>
+          <thead id="games-thead">
             <tr>
-              <th>對戰 / 開賽 (HKT)</th>
+              <th>對戰 / 開賽 (HKT) / 變盤</th>
               <th>莊家賠率 (ML)</th>
               <th>莊家去水<br />Book Fair</th>
               <th>預測市場融合<br />PM Fair</th>

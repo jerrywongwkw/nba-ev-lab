@@ -12,17 +12,22 @@ SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from build_snapshot import compute_substantive_hash, write_snapshot_if_changed
+from build_snapshot import _build_line_movement, compute_substantive_hash, write_snapshot_if_changed
 from engine.backtest import compute_lagged_rolling_margins, settle_snapshots
 from engine.devig import (
     american_to_decimal,
+    compute_ev_with_push,
     compute_expected_value,
     compute_kelly_fraction,
+    compute_kelly_with_push,
     decimal_to_american,
     devig_multiplicative,
     devig_power,
     evaluate_markets,
     fuse_prediction_markets,
+    pm_fair_spread_from_prob,
+    spread_probs_with_push,
+    total_probs_with_push,
 )
 from engine.model import compute_pregame_team_features, predict_game, score_injury_impact
 
@@ -210,3 +215,60 @@ def test_snapshot_hash_skips_timestamp_only_diff(tmp_path: Path) -> None:
     changed3, h3 = write_snapshot_if_changed(snap3, out_file)
     assert changed3 is True
     assert h3 != h1
+
+
+def test_integer_spread_and_total_push_ev() -> None:
+    # Integer spread -5.0 with projected home margin +5.0 must yield symmetric win/loss and >0 push
+    sp_int = spread_probs_with_push(5.0, -5.0, sigma=13.0)
+    assert sp_int["is_integer_line"] is True
+    assert sp_int["push"] > 0.02
+    assert math.isclose(sp_int["away_win"] + sp_int["home_win"] + sp_int["push"], 1.0, abs_tol=1e-6)
+    assert math.isclose(sp_int["away_win"], sp_int["home_win"], abs_tol=1e-6)
+
+    # Half-point spread -5.5 must have 0.0 push
+    sp_half = spread_probs_with_push(5.0, -5.5, sigma=13.0)
+    assert sp_half["is_integer_line"] is False
+    assert sp_half["push"] == 0.0
+
+    # Integer total 225.0 with proj_total 228.0
+    tp_int = total_probs_with_push(228.0, 225.0, sigma=18.5)
+    assert tp_int["is_integer_line"] is True
+    assert tp_int["push"] > 0.01
+    assert tp_int["over_win"] > tp_int["under_win"]
+    assert math.isclose(tp_int["over_win"] + tp_int["under_win"] + tp_int["push"], 1.0, abs_tol=1e-6)
+
+    # Push-aware EV: P_win=0.52, P_loss=0.44 (P_push=0.04) at dec=2.0 -> 0.52*1 - 0.44 = +0.08
+    ev_push = compute_ev_with_push(0.52, 0.44, 2.0)
+    assert ev_push == 0.08
+    assert compute_kelly_with_push(0.52, 0.44, 2.0) == 0.02
+    assert compute_kelly_with_push(0.45, 0.51, 2.0) == 0.0
+
+    # Inverse normal PM fair spread
+    assert pm_fair_spread_from_prob(0.5) == 0.0
+    assert pm_fair_spread_from_prob(0.75) < 0.0
+
+
+def test_line_movement_and_history_cap() -> None:
+    # Single snapshot with ESPN open fallback
+    cur = {"ts": "2026-12-17T14:00:00Z", "book_away": 0.40, "pm_away": 0.42, "home_spread": -5.5, "over_under": 226.5}
+    mv_open, hist_open = _build_line_movement(
+        [],
+        cur,
+        [{"open_spread": -4.0, "open_over_under": 224.5, "open_away_ml": 150, "open_home_ml": -175}],
+    )
+    assert mv_open["open"]["source"] == "espn_open"
+    assert mv_open["delta"]["home_spread"] == -1.5
+    assert mv_open["delta"]["over_under"] == 2.0
+    assert mv_open["steam_flag"] == "SPREAD_STEAM"
+    assert len(hist_open) == 1
+
+    # >10 points must downsample cleanly to 10 points keeping first & last
+    many = [
+        {"ts": f"2026-12-17T{10+i:02d}:00:00Z", "book_away": 0.40 + i * 0.005, "pm_away": 0.41, "home_spread": -4.5, "over_under": 225.0}
+        for i in range(12)
+    ]
+    mv_many, hist_many = _build_line_movement(many, cur, [])
+    assert len(hist_many) == 10
+    assert hist_many[0]["ts"] == many[0]["ts"]
+    assert hist_many[-1]["ts"] == cur["ts"]
+    assert mv_many["open"]["source"] == "snapshot"

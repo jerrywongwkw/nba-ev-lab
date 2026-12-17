@@ -10,12 +10,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from engine.devig import spread_probs_with_push, total_probs_with_push
+
 logger = logging.getLogger(__name__)
 
 TEAM_SCHEDULE_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{espn_id}/schedule"
 DEFAULT_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; NBA-EV-Research/1.0)"}
 
 STD_MARGIN = 13.0
+STD_TOTAL = 18.5
+LEAGUE_AVG_PPG = 113.5
 HOME_COURT_ADV = 2.4
 B2B_PENALTY = 1.8
 
@@ -115,6 +119,8 @@ def fetch_team_schedule_history(espn_id: str, timeout: float = 10.0) -> list[dic
             {
                 "et_date": game_et_date,
                 "margin": team_score - opp_score,
+                "pts_for": team_score,
+                "pts_against": opp_score,
             }
         )
 
@@ -139,6 +145,8 @@ def compute_pregame_team_features(
             "season_margin": record_rating,
             "recent10_margin": record_rating,
             "net_rating": record_rating,
+            "avg_pts_for": LEAGUE_AVG_PPG,
+            "avg_pts_against": LEAGUE_AVG_PPG,
             "rest_days": None,
             "is_b2b": False,
         }
@@ -152,6 +160,15 @@ def compute_pregame_team_features(
         net_rating = 0.40 * record_rating + 0.40 * season_margin + 0.20 * recent10_margin
     else:
         net_rating = 0.65 * season_margin + 0.35 * recent10_margin
+
+    pf_list = [float(g["pts_for"]) for g in prior if g.get("pts_for") is not None]
+    pa_list = [float(g["pts_against"]) for g in prior if g.get("pts_against") is not None]
+    if pf_list and pa_list:
+        avg_pf = 0.60 * (sum(pf_list) / len(pf_list)) + 0.40 * (sum(pf_list[-10:]) / len(pf_list[-10:]))
+        avg_pa = 0.60 * (sum(pa_list) / len(pa_list)) + 0.40 * (sum(pa_list[-10:]) / len(pa_list[-10:]))
+    else:
+        avg_pf = LEAGUE_AVG_PPG
+        avg_pa = LEAGUE_AVG_PPG
 
     rest_days: int | None = None
     is_b2b = False
@@ -169,6 +186,8 @@ def compute_pregame_team_features(
         "season_margin": round(season_margin, 3),
         "recent10_margin": round(recent10_margin, 3),
         "net_rating": round(net_rating, 3),
+        "avg_pts_for": round(avg_pf, 2),
+        "avg_pts_against": round(avg_pa, 2),
         "rest_days": rest_days,
         "is_b2b": is_b2b,
     }
@@ -258,29 +277,73 @@ def predict_game(
         p_home_win = p_raw_home_win
         p_away_win = p_raw_away_win
 
-    # Extract home spread from primary ESPN book or Yahoo scraper
+    # Extract home spread and total line from primary ESPN book or Yahoo scraper
     home_spread = None
+    over_under = None
     books = (game.get("markets") or {}).get("espn_books") or []
-    if books and books[0].get("spread") is not None:
-        home_spread = float(books[0]["spread"])
-    else:
-        yahoo = (game.get("markets") or {}).get("yahoo_scraper") or {}
-        if (yahoo.get("home") or {}).get("spread") is not None:
-            home_spread = float(yahoo["home"]["spread"])
+    yahoo = (game.get("markets") or {}).get("yahoo_scraper") or {}
+    if books:
+        if books[0].get("spread") is not None:
+            home_spread = float(books[0]["spread"])
+        if books[0].get("over_under") is not None:
+            over_under = float(books[0]["over_under"])
+    if home_spread is None and (yahoo.get("home") or {}).get("spread") is not None:
+        home_spread = float(yahoo["home"]["spread"])
+    if over_under is None and (yahoo.get("away") or {}).get("total_line") is not None:
+        over_under = float(yahoo["away"]["total_line"])
 
+    w = min(1.0, max(0.0, float(model_weight))) if calibrated else 1.0
+
+    spread_probs = None
     p_home_spread = None
     p_away_spread = None
     if home_spread is not None:
-        p_raw_home_spread = min(0.99, max(0.01, norm_cdf((proj_margin + home_spread) / STD_MARGIN)))
-        w = min(1.0, max(0.0, float(model_weight))) if calibrated else 1.0
-        p_home_spread = round(w * p_raw_home_spread + (1.0 - w) * 0.5, 6)
-        p_away_spread = round(1.0 - p_home_spread, 6)
+        raw_sp = spread_probs_with_push(proj_margin, home_spread, sigma=STD_MARGIN)
+        p_push = raw_sp["push"]
+        fair_non_push = 0.5 * (1.0 - p_push)
+        p_home_spread = round(w * raw_sp["home_win"] + (1.0 - w) * fair_non_push, 6)
+        p_away_spread = round(max(0.0, 1.0 - p_push - p_home_spread), 6)
+        spread_probs = {
+            "away_win": p_away_spread,
+            "home_win": p_home_spread,
+            "push": p_push,
+            "is_integer_line": raw_sp["is_integer_line"],
+        }
+
+    # Expected total points (pace/offense-defense matchup, B2B fatigue, injury offensive drag)
+    exp_away_pts = 0.5 * (away_feat["avg_pts_for"] + home_feat["avg_pts_against"])
+    exp_home_pts = 0.5 * (home_feat["avg_pts_for"] + away_feat["avg_pts_against"])
+    b2b_total_drag = (1.2 if away_feat["is_b2b"] else 0.0) + (1.2 if home_feat["is_b2b"] else 0.0)
+    inj_total_drag = 0.5 * (away_inj["penalty_pts"] + home_inj["penalty_pts"])
+    raw_proj_total = exp_away_pts + exp_home_pts - b2b_total_drag - inj_total_drag
+    proj_total = (
+        w * raw_proj_total + (1.0 - w) * over_under
+        if (over_under is not None and calibrated)
+        else raw_proj_total
+    )
+
+    total_probs = None
+    if over_under is not None:
+        raw_tp = total_probs_with_push(proj_total, over_under, sigma=STD_TOTAL)
+        p_push_t = raw_tp["push"]
+        fair_t = 0.5 * (1.0 - p_push_t)
+        p_over = round(w * raw_tp["over_win"] + (1.0 - w) * fair_t, 6)
+        p_under = round(max(0.0, 1.0 - p_push_t - p_over), 6)
+        total_probs = {
+            "over_win": p_over,
+            "under_win": p_under,
+            "push": p_push_t,
+            "is_integer_line": raw_tp["is_integer_line"],
+        }
 
     injury_risk_flag = away_inj["high_risk"] or home_inj["high_risk"]
 
     return {
         "proj_margin": round(proj_margin, 3),
+        "raw_proj_total": round(raw_proj_total, 2),
+        "proj_total": round(proj_total, 2),
         "std_margin": STD_MARGIN,
+        "std_total": STD_TOTAL,
         "calibrated_with_market": calibrated,
         "p_raw_win": {
             "away": round(p_raw_away_win, 6),
@@ -293,6 +356,9 @@ def predict_game(
         "p_model_away_win": round(p_away_win, 6),
         "p_model_home_win": round(p_home_win, 6),
         "home_spread": home_spread,
+        "over_under": over_under,
+        "spread_probs": spread_probs,
+        "total_probs": total_probs,
         "p_model_away_spread": p_away_spread,
         "p_model_home_spread": p_home_spread,
         "injury_risk_flag": injury_risk_flag,
