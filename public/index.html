@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NBA Odds &amp; EV Research Terminal</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-main">
+      <div class="brand">
+        <span class="brand-tag">NBA EV</span>
+        <h1>Odds &amp; Prediction Market Research</h1>
+      </div>
+      <div class="meta-strip">
+        <div class="meta-item">
+          <span class="meta-label">賽程日 (ET)</span>
+          <span id="slate-date" class="mono">--</span>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">更新時間 (HKT)</span>
+          <span id="updated-hkt" class="mono">--</span>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">最高正 EV (vs PM)</span>
+          <span id="top-ev-game" class="mono">--</span>
+        </div>
+      </div>
+    </div>
+    <div class="source-lights" id="source-lights"></div>
+  </header>
+
+  <main class="container">
+    <section class="controls-bar">
+      <div class="filter-group">
+        <label class="toggle">
+          <input type="checkbox" id="filter-pos-ev" />
+          <span>只看正 EV (vs PM &gt; 0)</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="filter-high-liq" />
+          <span>只看高流動性</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="filter-hide-inj-risk" />
+          <span>隱藏傷兵高風險</span>
+        </label>
+      </div>
+      <div class="sort-group">
+        <label for="sort-select">排序</label>
+        <select id="sort-select">
+          <option value="ev_vs_pm" selected>EV vs PM（高→低）</option>
+          <option value="ev_vs_model">EV vs Model（高→低）</option>
+          <option value="volume">預測市場成交量</option>
+          <option value="tipoff">開賽時間</option>
+        </select>
+        <button type="button" id="btn-refresh" class="btn-secondary">重新載入 JSON</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>今日盤口與三方勝率對比</h2>
+        <span id="games-count" class="mono muted">0 場</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="games-table">
+          <thead>
+            <tr>
+              <th>對戰 / 開賽 (HKT)</th>
+              <th>莊家賠率 (ML)</th>
+              <th>莊家去水<br />Book Fair</th>
+              <th>預測市場融合<br />PM Fair</th>
+              <th>模型勝率<br />Model (Raw)</th>
+              <th>EV vs PM</th>
+              <th>EV vs Model</th>
+              <th>1/4 Kelly</th>
+              <th>訊號 / 操作</th>
+            </tr>
+          </thead>
+          <tbody id="games-tbody">
+            <tr><td colspan="9" class="empty-cell">載入資料中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="grid-two">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>歷史回測與 CLV 結算</h2>
+          <span id="history-sample-badge" class="badge badge-muted">樣本: 0</span>
+        </div>
+        <div id="history-content" class="panel-body"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>個人模擬注單紀錄 (localStorage)</h2>
+          <div class="paper-summary mono" id="paper-summary">0 筆</div>
+        </div>
+        <div class="panel-body">
+          <div class="paper-actions">
+            <span class="muted small">僅存於本機瀏覽器，零雲端讀寫配額</span>
+            <button type="button" id="btn-clear-bets" class="btn-danger-sm">清空紀錄</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table compact">
+              <thead>
+                <tr>
+                  <th>賽事</th>
+                  <th>標的</th>
+                  <th>賠率</th>
+                  <th>PM 基準</th>
+                  <th>註碼%</th>
+                  <th>狀態</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="paper-tbody">
+                <tr><td colspan="7" class="empty-cell">尚無模擬注單，請於上方賽事列點擊「+ 模擬」</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

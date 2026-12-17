@@ -1,0 +1,70 @@
+name: NBA Odds & EV Pipeline
+
+on:
+  workflow_dispatch:
+  schedule:
+    # HKT 05:30, 07:00, 08:30, 10:30 (Pre-game lines, injuries, late steam)
+    - cron: "30 21 * * *"
+    - cron: "0 23 * * *"
+    - cron: "30 0 * * *"
+    - cron: "30 2 * * *"
+    # HKT 15:00 (Post-game results & CLV settlement)
+    - cron: "0 7 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  update-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run snapshot and analytics pipeline
+        run: python src/build_snapshot.py
+
+      - name: Check changed files in public/ and data/snapshots/
+        id: changes
+        run: |
+          PUBLIC_DIFF="$(git status --porcelain public/)"
+          SNAP_DIFF="$(git status --porcelain data/snapshots/)"
+          if [ -n "$PUBLIC_DIFF" ]; then
+            echo "public_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "public_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$PUBLIC_DIFF" ] || [ -n "$SNAP_DIFF" ]; then
+            echo "any_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "any_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit and push updated snapshots
+        if: steps.changes.outputs.any_changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/ data/snapshots/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(data): update NBA odds snapshot [skip ci]"
+            git push
+          fi
+
+      - name: Deploy static site to Firebase Hosting
+        if: steps.changes.outputs.public_changed == 'true' || github.event_name == 'workflow_dispatch'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          channelId: live
+          projectId: ${{ vars.FIREBASE_PROJECT_ID || 'YOUR_FIREBASE_PROJECT_ID' }}

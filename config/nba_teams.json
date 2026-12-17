@@ -1,0 +1,304 @@
+{
+  "teams": [
+    {
+      "espn_id": "1",
+      "abbr": "ATL",
+      "espn_abbr": "ATL",
+      "full_name": "Atlanta Hawks",
+      "city": "Atlanta",
+      "team_name": "Hawks",
+      "polymarket_keywords": ["hawks", "atlanta", "atlanta hawks", "atl"],
+      "kalshi_keywords": ["ATL", "Atlanta", "Atlanta Hawks"]
+    },
+    {
+      "espn_id": "2",
+      "abbr": "BOS",
+      "espn_abbr": "BOS",
+      "full_name": "Boston Celtics",
+      "city": "Boston",
+      "team_name": "Celtics",
+      "polymarket_keywords": ["celtics", "boston", "boston celtics", "bos"],
+      "kalshi_keywords": ["BOS", "Boston", "Boston Celtics"]
+    },
+    {
+      "espn_id": "17",
+      "abbr": "BKN",
+      "espn_abbr": "BKN",
+      "full_name": "Brooklyn Nets",
+      "city": "Brooklyn",
+      "team_name": "Nets",
+      "polymarket_keywords": ["nets", "brooklyn", "brooklyn nets", "bkn"],
+      "kalshi_keywords": ["BKN", "Brooklyn", "Brooklyn Nets"]
+    },
+    {
+      "espn_id": "30",
+      "abbr": "CHA",
+      "espn_abbr": "CHA",
+      "full_name": "Charlotte Hornets",
+      "city": "Charlotte",
+      "team_name": "Hornets",
+      "polymarket_keywords": ["hornets", "charlotte", "charlotte hornets", "cha"],
+      "kalshi_keywords": ["CHA", "Charlotte", "Charlotte Hornets"]
+    },
+    {
+      "espn_id": "4",
+      "abbr": "CHI",
+      "espn_abbr": "CHI",
+      "full_name": "Chicago Bulls",
+      "city": "Chicago",
+      "team_name": "Bulls",
+      "polymarket_keywords": ["bulls", "chicago", "chicago bulls", "chi"],
+      "kalshi_keywords": ["CHI", "Chicago", "Chicago Bulls"]
+    },
+    {
+      "espn_id": "5",
+      "abbr": "CLE",
+      "espn_abbr": "CLE",
+      "full_name": "Cleveland Cavaliers",
+      "city": "Cleveland",
+      "team_name": "Cavaliers",
+      "polymarket_keywords": ["cavaliers", "cavs", "cleveland", "cleveland cavaliers", "cle"],
+      "kalshi_keywords": ["CLE", "Cleveland", "Cleveland Cavaliers"]
+    },
+    {
+      "espn_id": "6",
+      "abbr": "DAL",
+      "espn_abbr": "DAL",
+      "full_name": "Dallas Mavericks",
+      "city": "Dallas",
+      "team_name": "Mavericks",
+      "polymarket_keywords": ["mavericks", "mavs", "dallas", "dallas mavericks", "dal"],
+      "kalshi_keywords": ["DAL", "Dallas", "Dallas Mavericks"]
+    },
+    {
+      "espn_id": "7",
+      "abbr": "DEN",
+      "espn_abbr": "DEN",
+      "full_name": "Denver Nuggets",
+      "city": "Denver",
+      "team_name": "Nuggets",
+      "polymarket_keywords": ["nuggets", "denver", "denver nuggets", "den"],
+      "kalshi_keywords": ["DEN", "Denver", "Denver Nuggets"]
+    },
+    {
+      "espn_id": "8",
+      "abbr": "DET",
+      "espn_abbr": "DET",
+      "full_name": "Detroit Pistons",
+      "city": "Detroit",
+      "team_name": "Pistons",
+      "polymarket_keywords": ["pistons", "detroit", "detroit pistons", "det"],
+      "kalshi_keywords": ["DET", "Detroit", "Detroit Pistons"]
+    },
+    {
+      "espn_id": "9",
+      "abbr": "GSW",
+      "espn_abbr": "GS",
+      "full_name": "Golden State Warriors",
+      "city": "Golden State",
+      "team_name": "Warriors",
+      "polymarket_keywords": ["warriors", "golden state", "golden state warriors", "gsw", "gs"],
+      "kalshi_keywords": ["GSW", "GS", "Golden State", "Golden State Warriors"]
+    },
+    {
+      "espn_id": "10",
+      "abbr": "HOU",
+      "espn_abbr": "HOU",
+      "full_name": "Houston Rockets",
+      "city": "Houston",
+      "team_name": "Rockets",
+      "polymarket_keywords": ["rockets", "houston", "houston rockets", "hou"],
+      "kalshi_keywords": ["HOU", "Houston", "Houston Rockets"]
+    },
+    {
+      "espn_id": "11",
+      "abbr": "IND",
+      "espn_abbr": "IND",
+      "full_name": "Indiana Pacers",
+      "city": "Indiana",
+      "team_name": "Pacers",
+      "polymarket_keywords": ["pacers", "indiana", "indiana pacers", "ind"],
+      "kalshi_keywords": ["IND", "Indiana", "Indiana Pacers"]
+    },
+    {
+      "espn_id": "12",
+      "abbr": "LAC",
+      "espn_abbr": "LAC",
+      "full_name": "LA Clippers",
+      "city": "LA",
+      "team_name": "Clippers",
+      "polymarket_keywords": ["clippers", "la clippers", "los angeles clippers", "lac"],
+      "kalshi_keywords": ["LAC", "LA Clippers", "Los Angeles C", "Los Angeles Clippers"]
+    },
+    {
+      "espn_id": "13",
+      "abbr": "LAL",
+      "espn_abbr": "LAL",
+      "full_name": "Los Angeles Lakers",
+      "city": "Los Angeles",
+      "team_name": "Lakers",
+      "polymarket_keywords": ["lakers", "los angeles lakers", "la lakers", "lal"],
+      "kalshi_keywords": ["LAL", "Los Angeles L", "LA Lakers", "Los Angeles Lakers"]
+    },
+    {
+      "espn_id": "29",
+      "abbr": "MEM",
+      "espn_abbr": "MEM",
+      "full_name": "Memphis Grizzlies",
+      "city": "Memphis",
+      "team_name": "Grizzlies",
+      "polymarket_keywords": ["grizzlies", "memphis", "memphis grizzlies", "mem"],
+      "kalshi_keywords": ["MEM", "Memphis", "Memphis Grizzlies"]
+    },
+    {
+      "espn_id": "14",
+      "abbr": "MIA",
+      "espn_abbr": "MIA",
+      "full_name": "Miami Heat",
+      "city": "Miami",
+      "team_name": "Heat",
+      "polymarket_keywords": ["heat", "miami", "miami heat", "mia"],
+      "kalshi_keywords": ["MIA", "Miami", "Miami Heat"]
+    },
+    {
+      "espn_id": "15",
+      "abbr": "MIL",
+      "espn_abbr": "MIL",
+      "full_name": "Milwaukee Bucks",
+      "city": "Milwaukee",
+      "team_name": "Bucks",
+      "polymarket_keywords": ["bucks", "milwaukee", "milwaukee bucks", "mil"],
+      "kalshi_keywords": ["MIL", "Milwaukee", "Milwaukee Bucks"]
+    },
+    {
+      "espn_id": "16",
+      "abbr": "MIN",
+      "espn_abbr": "MIN",
+      "full_name": "Minnesota Timberwolves",
+      "city": "Minnesota",
+      "team_name": "Timberwolves",
+      "polymarket_keywords": ["timberwolves", "wolves", "minnesota", "minnesota timberwolves", "min"],
+      "kalshi_keywords": ["MIN", "Minnesota", "Minnesota Timberwolves"]
+    },
+    {
+      "espn_id": "3",
+      "abbr": "NOP",
+      "espn_abbr": "NO",
+      "full_name": "New Orleans Pelicans",
+      "city": "New Orleans",
+      "team_name": "Pelicans",
+      "polymarket_keywords": ["pelicans", "new orleans", "new orleans pelicans", "nop", "no"],
+      "kalshi_keywords": ["NOP", "NO", "New Orleans", "New Orleans Pelicans"]
+    },
+    {
+      "espn_id": "18",
+      "abbr": "NYK",
+      "espn_abbr": "NY",
+      "full_name": "New York Knicks",
+      "city": "New York",
+      "team_name": "Knicks",
+      "polymarket_keywords": ["knicks", "new york", "new york knicks", "nyk", "ny"],
+      "kalshi_keywords": ["NYK", "NY", "New York", "New York Knicks"]
+    },
+    {
+      "espn_id": "25",
+      "abbr": "OKC",
+      "espn_abbr": "OKC",
+      "full_name": "Oklahoma City Thunder",
+      "city": "Oklahoma City",
+      "team_name": "Thunder",
+      "polymarket_keywords": ["thunder", "oklahoma city", "oklahoma city thunder", "okc"],
+      "kalshi_keywords": ["OKC", "Oklahoma City", "Oklahoma City Thunder"]
+    },
+    {
+      "espn_id": "19",
+      "abbr": "ORL",
+      "espn_abbr": "ORL",
+      "full_name": "Orlando Magic",
+      "city": "Orlando",
+      "team_name": "Magic",
+      "polymarket_keywords": ["magic", "orlando", "orlando magic", "orl"],
+      "kalshi_keywords": ["ORL", "Orlando", "Orlando Magic"]
+    },
+    {
+      "espn_id": "20",
+      "abbr": "PHI",
+      "espn_abbr": "PHI",
+      "full_name": "Philadelphia 76ers",
+      "city": "Philadelphia",
+      "team_name": "76ers",
+      "polymarket_keywords": ["76ers", "sixers", "philadelphia", "philadelphia 76ers", "phi"],
+      "kalshi_keywords": ["PHI", "Philadelphia", "Philadelphia 76ers"]
+    },
+    {
+      "espn_id": "21",
+      "abbr": "PHX",
+      "espn_abbr": "PHX",
+      "full_name": "Phoenix Suns",
+      "city": "Phoenix",
+      "team_name": "Suns",
+      "polymarket_keywords": ["suns", "phoenix", "phoenix suns", "phx", "pho"],
+      "kalshi_keywords": ["PHX", "Phoenix", "Phoenix Suns"]
+    },
+    {
+      "espn_id": "22",
+      "abbr": "POR",
+      "espn_abbr": "POR",
+      "full_name": "Portland Trail Blazers",
+      "city": "Portland",
+      "team_name": "Trail Blazers",
+      "polymarket_keywords": ["trail blazers", "blazers", "portland", "portland trail blazers", "por"],
+      "kalshi_keywords": ["POR", "Portland", "Portland Trail Blazers"]
+    },
+    {
+      "espn_id": "23",
+      "abbr": "SAC",
+      "espn_abbr": "SAC",
+      "full_name": "Sacramento Kings",
+      "city": "Sacramento",
+      "team_name": "Kings",
+      "polymarket_keywords": ["kings", "sacramento", "sacramento kings", "sac"],
+      "kalshi_keywords": ["SAC", "Sacramento", "Sacramento Kings"]
+    },
+    {
+      "espn_id": "24",
+      "abbr": "SAS",
+      "espn_abbr": "SA",
+      "full_name": "San Antonio Spurs",
+      "city": "San Antonio",
+      "team_name": "Spurs",
+      "polymarket_keywords": ["spurs", "san antonio", "san antonio spurs", "sas", "sa"],
+      "kalshi_keywords": ["SAS", "SA", "San Antonio", "San Antonio Spurs"]
+    },
+    {
+      "espn_id": "28",
+      "abbr": "TOR",
+      "espn_abbr": "TOR",
+      "full_name": "Toronto Raptors",
+      "city": "Toronto",
+      "team_name": "Raptors",
+      "polymarket_keywords": ["raptors", "toronto", "toronto raptors", "tor"],
+      "kalshi_keywords": ["TOR", "Toronto", "Toronto Raptors"]
+    },
+    {
+      "espn_id": "26",
+      "abbr": "UTA",
+      "espn_abbr": "UTAH",
+      "full_name": "Utah Jazz",
+      "city": "Utah",
+      "team_name": "Jazz",
+      "polymarket_keywords": ["jazz", "utah", "utah jazz", "uta", "utah"],
+      "kalshi_keywords": ["UTA", "UTAH", "Utah", "Utah Jazz"]
+    },
+    {
+      "espn_id": "27",
+      "abbr": "WAS",
+      "espn_abbr": "WSH",
+      "full_name": "Washington Wizards",
+      "city": "Washington",
+      "team_name": "Wizards",
+      "polymarket_keywords": ["wizards", "washington", "washington wizards", "was", "wsh"],
+      "kalshi_keywords": ["WAS", "WSH", "Washington", "Washington Wizards"]
+    }
+  ]
+}

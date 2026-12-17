@@ -1,0 +1,24 @@
+# 環境變數與金鑰（公開 Repo 安全防護）
+.env
+.env.*
+*.pem
+*.key
+
+# Python 環境與快取
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Firebase 與前端依賴
+.firebase/
+node_modules/
+dist/
+build/
+
+# 日誌與暫存
+logs/
+*.log
+data/raw/
+data/cache/

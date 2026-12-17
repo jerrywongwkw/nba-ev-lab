@@ -1,0 +1,24 @@
+# 歷史數據、快照與緩存（極度耗費 Token）
+data/snapshots/
+data/raw/
+data/cache/
+*.csv
+*.parquet
+*.sqlite
+*.db
+
+# 前端編譯與依賴
+node_modules/
+dist/
+build/
+.firebase/
+
+# 每日產出的大型 JSON（需要檢查結構時再手動貼樣本）
+public/data/*.json
+
+# Python 與日誌雜項
+.venv/
+__pycache__/
+*.pyc
+logs/
+*.log
