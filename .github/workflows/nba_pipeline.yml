@@ -3,13 +3,14 @@ name: NBA Odds & EV Pipeline
 on:
   workflow_dispatch:
   schedule:
-    # HKT 05:30, 07:00, 08:30, 10:30 (Pre-game lines, injuries, late steam)
-    - cron: "30 21 * * *"
-    - cron: "0 23 * * *"
-    - cron: "30 0 * * *"
-    - cron: "30 2 * * *"
-    # HKT 15:00 (Post-game results & CLV settlement)
-    - cron: "0 7 * * *"
+    # HKT 03:43 (early-tip coverage), 05:43, 07:17, 08:43, 10:43 (off-peak minutes)
+    - cron: "43 19 * * *"
+    - cron: "43 21 * * *"
+    - cron: "17 23 * * *"
+    - cron: "43 0 * * *"
+    - cron: "43 2 * * *"
+    # HKT 15:17 (Post-game backfill & CLV settlement)
+    - cron: "17 7 * * *"
 
 permissions:
   contents: write
@@ -61,7 +62,7 @@ jobs:
           fi
 
       - name: Deploy static site to Firebase Hosting
-        if: steps.changes.outputs.public_changed == 'true' || github.event_name == 'workflow_dispatch'
+        if: steps.changes.outputs.public_changed == 'true'
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}

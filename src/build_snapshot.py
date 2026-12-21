@@ -181,20 +181,129 @@ def _index_cbs_odds(
     return index
 
 
+def _round_floats(obj: Any, digits: int = 3) -> Any:
+    if isinstance(obj, bool) or obj is None:
+        return obj
+    if isinstance(obj, float):
+        return round(obj, digits)
+    if isinstance(obj, int):
+        return obj
+    if isinstance(obj, dict):
+        return {k: _round_floats(v, digits) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_round_floats(v, digits) for v in obj]
+    return obj
+
+
+def _decision_fingerprint(game: dict[str, Any]) -> dict[str, Any]:
+    """Extract only decision-relevant fields (excludes volume/liquidity/open_interest/timestamps)."""
+    markets = game.get("markets") or {}
+    an = game.get("analytics") or {}
+    pm = markets.get("polymarket") or {}
+    kal = markets.get("kalshi") or {}
+    yahoo = markets.get("yahoo_scraper") or {}
+    injuries = game.get("injuries") or {}
+
+    def _inj_sig(items: list[dict[str, Any]]) -> list[tuple[str, str]]:
+        return sorted(
+            (str(i.get("player") or ""), str(i.get("status") or ""))
+            for i in (items or [])
+        )
+
+    def _book_sig(b: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "provider": b.get("provider"),
+            "spread": b.get("spread"),
+            "over_under": b.get("over_under"),
+            "over_odds": b.get("over_odds"),
+            "under_odds": b.get("under_odds"),
+            "away_ml": b.get("away_ml"),
+            "home_ml": b.get("home_ml"),
+            "away_spread_odds": b.get("away_spread_odds"),
+            "home_spread_odds": b.get("home_spread_odds"),
+        }
+
+    def _kal_side_sig(side: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not side:
+            return None
+        return {
+            "yes_bid": side.get("yes_bid"),
+            "yes_ask": side.get("yes_ask"),
+            "mid_price": side.get("mid_price"),
+            "last_price": side.get("last_price"),
+        }
+
+    return {
+        "game_key": game.get("game_key"),
+        "status": game.get("status"),
+        "away_score": (game.get("away") or {}).get("score"),
+        "home_score": (game.get("home") or {}).get("score"),
+        "injuries": {
+            "away": _inj_sig(injuries.get("away") or []),
+            "home": _inj_sig(injuries.get("home") or []),
+        },
+        "espn_books": [_book_sig(b) for b in (markets.get("espn_books") or [])],
+        "yahoo": {
+            "away": yahoo.get("away"),
+            "home": yahoo.get("home"),
+        } if yahoo else None,
+        "pm_prices": {
+            "away_prob": pm.get("away_prob"),
+            "home_prob": pm.get("home_prob"),
+            "best_bid": pm.get("best_bid"),
+            "best_ask": pm.get("best_ask"),
+        } if pm else None,
+        "kalshi_prices": {
+            "away": _kal_side_sig(kal.get("away")),
+            "home": _kal_side_sig(kal.get("home")),
+        } if kal else None,
+        "analytics": {
+            "p_book_fair": an.get("p_book_fair"),
+            "p_pm_fair": an.get("p_pm_fair"),
+            "p_model_win": an.get("p_model_win"),
+            "p_raw_win": an.get("p_raw_win"),
+            "proj_margin": an.get("proj_margin"),
+            "proj_total": an.get("proj_total"),
+            "home_spread": an.get("home_spread"),
+            "over_under": an.get("over_under"),
+            "ev_vs_pm": an.get("ev_vs_pm"),
+            "ev_vs_model": an.get("ev_vs_model"),
+            "spread_analytics": an.get("spread_analytics"),
+            "total_analytics": an.get("total_analytics"),
+            "divergence_flag": an.get("divergence_flag"),
+            "injury_risk_flag": an.get("injury_risk_flag"),
+            "pm_low_liquidity": an.get("pm_low_liquidity"),
+        },
+    }
+
+
 def compute_substantive_hash(snapshot: dict[str, Any]) -> str:
-    """Compute SHA-256 over snapshot payload excluding generated_at_utc."""
-    comparable = {k: v for k, v in snapshot.items() if k != "generated_at_utc"}
-    canonical = json.dumps(comparable, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    """Compute SHA-256 over decision-relevant fields (floats rounded to 3 decimals).
+
+    Excludes generated_at_utc, volume, liquidity, open_interest, and line_history timestamps
+    so high-frequency market jitter does not trigger redundant writes/deploys.
+    """
+    games = sorted(snapshot.get("games") or [], key=lambda g: str(g.get("game_key") or ""))
+    payload = _round_floats(
+        {
+            "slate_date_et": snapshot.get("slate_date_et"),
+            "games": [_decision_fingerprint(g) for g in games],
+        },
+        digits=3,
+    )
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def write_snapshot_if_changed(
     snapshot: dict[str, Any],
     output_path: Path = OUTPUT_PATH,
+    *,
+    force: bool = False,
 ) -> tuple[bool, str]:
-    """Write snapshot JSON only if substantive content (excluding generated_at_utc) changed."""
+    """Write snapshot JSON only if decision-relevant substantive content changed (or force=True)."""
     new_hash = compute_substantive_hash(snapshot)
-    if output_path.exists():
+    if not force and output_path.exists():
         try:
             existing = json.loads(output_path.read_text(encoding="utf-8"))
             if isinstance(existing, dict) and compute_substantive_hash(existing) == new_hash:
@@ -239,6 +348,7 @@ def _extract_point_from_game(game: dict[str, Any], ts: str) -> dict[str, Any]:
 
     return {
         "ts": ts,
+        "provider": analytics.get("provider") or primary_book.get("provider"),
         "book_away": round(float(p_book_away), 4) if p_book_away is not None else None,
         "pm_away": round(float(p_pm_away), 4) if p_pm_away is not None else None,
         "home_spread": float(home_spread) if home_spread is not None else None,
@@ -294,8 +404,15 @@ def _build_line_movement(
     current_point: dict[str, Any],
     espn_books: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    # Filter prior points to the same provider when comparing lines to avoid cross-book false steam
+    cur_provider = current_point.get("provider")
+    same_provider_prior = [
+        pt for pt in prior_points
+        if not cur_provider or not pt.get("provider") or pt.get("provider") == cur_provider
+    ]
+
     deduped: list[dict[str, Any]] = []
-    for pt in prior_points:
+    for pt in same_provider_prior:
         if not deduped or not _points_equal(deduped[-1], pt):
             deduped.append(pt)
     if not deduped or not _points_equal(deduped[-1], current_point):
@@ -308,19 +425,20 @@ def _build_line_movement(
         open_source = "snapshot"
     else:
         primary = espn_books[0] if espn_books else {}
-        open_ml = devig_power(primary.get("open_away_ml"), primary.get("open_home_ml"))
+        same_open_provider = not cur_provider or not primary.get("provider") or primary.get("provider") == cur_provider
+        open_ml = devig_power(primary.get("open_away_ml"), primary.get("open_home_ml")) if same_open_provider else None
         open_book_away = round(open_ml["p_a"], 4) if open_ml else current_point["book_away"]
         open_spread = (
             float(primary["open_spread"])
-            if primary.get("open_spread") is not None
+            if (same_open_provider and primary.get("open_spread") is not None)
             else current_point["home_spread"]
         )
         open_total = (
             float(primary["open_over_under"])
-            if primary.get("open_over_under") is not None
+            if (same_open_provider and primary.get("open_over_under") is not None)
             else current_point["over_under"]
         )
-        has_espn_open = any(
+        has_espn_open = same_open_provider and any(
             primary.get(k) is not None
             for k in ("open_spread", "open_over_under", "open_away_ml")
         )
@@ -345,9 +463,9 @@ def _build_line_movement(
     }
 
     steam_flag = "STEADY"
-    if abs(delta["home_spread"]) >= 1.0:
+    if abs(delta["home_spread"]) >= 2.0:
         steam_flag = "SPREAD_STEAM"
-    elif abs(delta["over_under"]) >= 2.0:
+    elif abs(delta["over_under"]) >= 2.5:
         steam_flag = "TOTAL_STEAM"
     elif abs(delta["pm_away"]) >= 0.035:
         steam_flag = "PM_STEAM"
@@ -374,7 +492,7 @@ def _build_line_movement(
     return movement, line_history
 
 
-def build_snapshot() -> dict[str, Any]:
+def build_snapshot(*, force: bool = False) -> dict[str, Any]:
     """Fetch all sources concurrently, align by canonical team & ET date, and write today.json."""
     resolver = TeamResolver()
 
@@ -571,7 +689,7 @@ def build_snapshot() -> dict[str, Any]:
         "games": unified_games,
     }
 
-    changed, content_hash = write_snapshot_if_changed(snapshot, OUTPUT_PATH)
+    changed, content_hash = write_snapshot_if_changed(snapshot, OUTPUT_PATH, force=force)
 
     if changed:
         compressed = OUTPUT_PATH.read_text(encoding="utf-8")
@@ -579,7 +697,11 @@ def build_snapshot() -> dict[str, Any]:
         archive_name = f"{slate_date_et or 'unknown'}_{now_utc.strftime('%Y%m%dT%H%M%SZ')}.json"
         (SNAPSHOTS_DIR / archive_name).write_text(compressed, encoding="utf-8")
 
-    history_stats = settle_snapshots(SNAPSHOTS_DIR, HISTORY_OUTPUT_PATH)
+    history_stats = settle_snapshots(
+        SNAPSHOTS_DIR,
+        HISTORY_OUTPUT_PATH,
+        fetch_missing_scores=True,
+    )
     snapshot["history_sample_size"] = history_stats["sample_size"]
     snapshot["content_changed"] = changed
     snapshot["content_sha256"] = content_hash
@@ -587,7 +709,7 @@ def build_snapshot() -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    snap = build_snapshot()
+    snap = build_snapshot(force="--force" in sys.argv[1:])
     m = snap["meta"]
     print(
         f"Snapshot {'updated' if snap.get('content_changed') else 'unchanged (skipped write)'} at "

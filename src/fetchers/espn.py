@@ -220,3 +220,53 @@ def fetch_espn_games(date_yyyymmdd: str | None = None, timeout: float = 10.0) ->
             "errors": errors,
         },
     }
+
+
+def fetch_espn_final_scores(
+    dates_yyyymmdd: list[str],
+    timeout: float = 10.0,
+) -> dict[str, dict[str, Any]]:
+    """Fetch completed NBA game scores across one or more ET dates (keyed by espn_event_id)."""
+    unique_dates = sorted({str(d).replace("-", "") for d in dates_yyyymmdd if d})
+    results: dict[str, dict[str, Any]] = {}
+    if not unique_dates:
+        return results
+
+    with httpx.Client(headers=DEFAULT_HEADERS, timeout=timeout) as client:
+        for d in unique_dates:
+            try:
+                resp = client.get(SCOREBOARD_URL, params={"dates": d})
+                resp.raise_for_status()
+                payload = resp.json()
+            except Exception as exc:
+                logger.warning("ESPN final scores fetch failed for date %s: %s", d, exc)
+                continue
+
+            for ev in payload.get("events") or []:
+                status_type = (ev.get("status") or {}).get("type") or {}
+                if not status_type.get("completed"):
+                    continue
+                comps = ev.get("competitions") or []
+                if not comps:
+                    continue
+                competitors = comps[0].get("competitors") or []
+                away_raw = next((c for c in competitors if c.get("homeAway") == "away"), None)
+                home_raw = next((c for c in competitors if c.get("homeAway") == "home"), None)
+                if not away_raw or not home_raw:
+                    continue
+                try:
+                    away_score = float(away_raw.get("score"))
+                    home_score = float(home_raw.get("score"))
+                except (TypeError, ValueError):
+                    continue
+
+                eid = str(ev.get("id") or "")
+                if eid:
+                    results[eid] = {
+                        "espn_event_id": eid,
+                        "et_date": _to_et_date(ev.get("date")),
+                        "away_score": away_score,
+                        "home_score": home_score,
+                        "status": "STATUS_FINAL",
+                    }
+    return results

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -199,9 +200,33 @@ def test_anti_leakage_strict_lagging_and_empty_snapshots(tmp_path: Path) -> None
 
 def test_snapshot_hash_skips_timestamp_only_diff(tmp_path: Path) -> None:
     out_file = tmp_path / "today.json"
-    snap1 = {"generated_at_utc": "2026-12-17T14:00:00Z", "slate_date_et": "20261217", "games": [{"k": 1}]}
-    snap2 = {"generated_at_utc": "2026-12-17T15:00:00Z", "slate_date_et": "20261217", "games": [{"k": 1}]}
-    snap3 = {"generated_at_utc": "2026-12-17T15:05:00Z", "slate_date_et": "20261217", "games": [{"k": 2}]}
+
+    def _make_snap(ts: str, vol: float, liq: float, oi: float, spread: float, prob_tiny: float) -> dict:
+        return {
+            "generated_at_utc": ts,
+            "slate_date_et": "20261221",
+            "games": [
+                {
+                    "game_key": "2026-12-21_NYK_CLE",
+                    "status": "STATUS_SCHEDULED",
+                    "away": {"score": "0"},
+                    "home": {"score": "0"},
+                    "markets": {
+                        "espn_books": [{"provider": "Draft Kings", "spread": spread, "away_ml": 105, "home_ml": -125}],
+                        "polymarket": {"away_prob": prob_tiny, "home_prob": 1.0 - prob_tiny, "best_bid": 0.48, "best_ask": 0.49, "volume": vol, "liquidity": liq},
+                        "kalshi": {"away": {"yes_bid": 0.47, "yes_ask": 0.49, "mid_price": 0.48, "volume": vol, "open_interest": oi}},
+                    },
+                    "analytics": {"home_spread": spread, "p_pm_fair": {"away": prob_tiny, "home": 1.0 - prob_tiny}},
+                    "injuries": {"away": [], "home": []},
+                }
+            ],
+        }
+
+    snap1 = _make_snap("2026-12-21T14:00:00Z", 50000.12, 120000.55, 8000.1, -2.5, 0.4801)
+    # Only timestamp, volume, liquidity, open_interest, and 4th-decimal jitter changed -> same hash
+    snap2 = _make_snap("2026-12-21T15:00:00Z", 65432.89, 145000.99, 9999.9, -2.5, 0.4804)
+    # Substantive spread change -> different hash
+    snap3 = _make_snap("2026-12-21T15:05:00Z", 65432.89, 145000.99, 9999.9, -3.5, 0.4804)
 
     changed1, h1 = write_snapshot_if_changed(snap1, out_file)
     assert changed1 is True
@@ -249,22 +274,45 @@ def test_integer_spread_and_total_push_ev() -> None:
 
 
 def test_line_movement_and_history_cap() -> None:
-    # Single snapshot with ESPN open fallback
-    cur = {"ts": "2026-12-17T14:00:00Z", "book_away": 0.40, "pm_away": 0.42, "home_spread": -5.5, "over_under": 226.5}
-    mv_open, hist_open = _build_line_movement(
+    # Single snapshot with ESPN open fallback: -1.5 spread and +2.0 total must stay STEADY under tightened thresholds
+    cur = {"ts": "2026-12-17T14:00:00Z", "provider": "Draft Kings", "book_away": 0.40, "pm_away": 0.42, "home_spread": -5.5, "over_under": 226.5}
+    mv_steady, hist_open = _build_line_movement(
         [],
         cur,
-        [{"open_spread": -4.0, "open_over_under": 224.5, "open_away_ml": 150, "open_home_ml": -175}],
+        [{"provider": "Draft Kings", "open_spread": -4.0, "open_over_under": 224.5, "open_away_ml": 150, "open_home_ml": -175}],
     )
-    assert mv_open["open"]["source"] == "espn_open"
-    assert mv_open["delta"]["home_spread"] == -1.5
-    assert mv_open["delta"]["over_under"] == 2.0
-    assert mv_open["steam_flag"] == "SPREAD_STEAM"
+    assert mv_steady["open"]["source"] == "espn_open"
+    assert mv_steady["delta"]["home_spread"] == -1.5
+    assert mv_steady["delta"]["over_under"] == 2.0
+    assert mv_steady["steam_flag"] == "STEADY"
     assert len(hist_open) == 1
+
+    # -2.0 spread triggers SPREAD_STEAM; +2.5 total triggers TOTAL_STEAM
+    mv_sp_steam, _ = _build_line_movement(
+        [],
+        cur,
+        [{"provider": "Draft Kings", "open_spread": -3.5, "open_over_under": 224.5}],
+    )
+    assert mv_sp_steam["steam_flag"] == "SPREAD_STEAM"
+    mv_tot_steam, _ = _build_line_movement(
+        [],
+        cur,
+        [{"provider": "Draft Kings", "open_spread": -4.5, "open_over_under": 224.0}],
+    )
+    assert mv_tot_steam["steam_flag"] == "TOTAL_STEAM"
+
+    # Cross-provider history point must be ignored
+    mv_xprov, _ = _build_line_movement(
+        [{"ts": "2026-12-17T12:00:00Z", "provider": "OtherBook", "book_away": 0.45, "pm_away": 0.42, "home_spread": -1.5, "over_under": 220.0}],
+        cur,
+        [{"provider": "Draft Kings", "open_spread": -5.5, "open_over_under": 226.5}],
+    )
+    assert mv_xprov["delta"]["home_spread"] == 0.0
+    assert mv_xprov["steam_flag"] == "STEADY"
 
     # >10 points must downsample cleanly to 10 points keeping first & last
     many = [
-        {"ts": f"2026-12-17T{10+i:02d}:00:00Z", "book_away": 0.40 + i * 0.005, "pm_away": 0.41, "home_spread": -4.5, "over_under": 225.0}
+        {"ts": f"2026-12-17T{10+i:02d}:00:00Z", "provider": "Draft Kings", "book_away": 0.40 + i * 0.005, "pm_away": 0.41, "home_spread": -4.5, "over_under": 225.0}
         for i in range(12)
     ]
     mv_many, hist_many = _build_line_movement(many, cur, [])
@@ -272,3 +320,111 @@ def test_line_movement_and_history_cap() -> None:
     assert hist_many[0]["ts"] == many[0]["ts"]
     assert hist_many[-1]["ts"] == cur["ts"]
     assert mv_many["open"]["source"] == "snapshot"
+
+
+def test_multiday_backfill_single_snapshot_clv_and_push_settlement(tmp_path: Path) -> None:
+    snap_dir = tmp_path / "snapshots"
+    snap_dir.mkdir()
+
+    # Pre-calibration game (2026-12-17) with 2 pregame snapshots
+    s1 = {
+        "generated_at_utc": "2026-12-17T14:00:00Z",
+        "slate_date_et": "20261217",
+        "games": [
+            {
+                "game_key": "2026-12-17_AAA_BBB",
+                "espn_event_id": "1001",
+                "et_date": "2026-12-17",
+                "start_time_utc": "2026-12-18T00:00:00Z",
+                "status": "STATUS_SCHEDULED",
+                "away": {"abbr": "AAA", "score": "0"},
+                "home": {"abbr": "BBB", "score": "0"},
+                "markets": {"espn_books": [{"away_ml": 100, "home_ml": -120, "spread": -5.0, "over_under": 220.0}]},
+                "analytics": {
+                    "away_ml": 100,
+                    "home_ml": -120,
+                    "p_model_win": {"away": 0.50, "home": 0.50},
+                    "p_pm_fair": {"away": 0.45, "home": 0.55},
+                    "p_book_fair": {"away": 0.46, "home": 0.54},
+                    "ev_vs_model": {"best": 0.05, "best_side": "home"},
+                },
+            }
+        ],
+    }
+    s2 = {
+        "generated_at_utc": "2026-12-17T23:00:00Z",
+        "slate_date_et": "20261217",
+        "games": [
+            {
+                **s1["games"][0],
+                "analytics": {
+                    **s1["games"][0]["analytics"],
+                    "p_pm_fair": {"away": 0.40, "home": 0.60},
+                },
+            }
+        ],
+    }
+    # Post-calibration (2026-12-18): 1 single-snapshot game with exact integer spread & total PUSH!
+    s3 = {
+        "generated_at_utc": "2026-12-18T14:00:00Z",
+        "slate_date_et": "20261218",
+        "games": [
+            {
+                "game_key": "2026-12-18_CCC_DDD",
+                "espn_event_id": "1002",
+                "et_date": "2026-12-18",
+                "start_time_utc": "2026-12-19T00:00:00Z",
+                "status": "STATUS_SCHEDULED",
+                "away": {"abbr": "CCC", "score": "0"},
+                "home": {"abbr": "DDD", "score": "0"},
+                "markets": {"espn_books": [{"away_ml": 100, "home_ml": -120, "spread": -5.0, "away_spread_odds": -110, "home_spread_odds": -110, "over_under": 220.0, "over_odds": -110, "under_odds": -110}]},
+                "analytics": {
+                    "away_ml": 100,
+                    "home_ml": -120,
+                    "p_model_win": {"away": 0.40, "home": 0.60},
+                    "p_pm_fair": {"away": 0.40, "home": 0.60},
+                    "p_book_fair": {"away": 0.45, "home": 0.55},
+                    "ev_vs_pm": {"best": 0.05, "best_side": "home"},
+                    "spread_analytics": {
+                        "home_spread": -5.0,
+                        "away_spread_odds": -110,
+                        "home_spread_odds": -110,
+                        "model_probs": {"away_win": 0.45, "home_win": 0.53, "push": 0.02},
+                        "ev_spread_vs_model": {"best": 0.03, "best_side": "SPREAD_HOME"},
+                    },
+                    "total_analytics": {
+                        "over_under": 220.0,
+                        "over_odds": -110,
+                        "under_odds": -110,
+                        "model_probs": {"over_win": 0.53, "under_win": 0.45, "push": 0.02},
+                        "ev_total_vs_model": {"best": 0.03, "best_side": "TOTAL_OVER"},
+                    },
+                },
+            }
+        ],
+    }
+
+    (snap_dir / "s1.json").write_text(json.dumps(s1), encoding="utf-8")
+    (snap_dir / "s2.json").write_text(json.dumps(s2), encoding="utf-8")
+    (snap_dir / "s3.json").write_text(json.dumps(s3), encoding="utf-8")
+
+    # Backfilled scores: 1001 home wins 110-100; 1002 home wins 112.5? No: 112.5+107.5=220, diff=5 (exact PUSH on -5.0 & 220.0 -> 112.5 impossible, use 112-108? Wait: 112.5 -> use home_spread=-4.0, or 112-108 diff=4, total=220 push)
+    final_scores = {
+        "1001": {"away_score": 100.0, "home_score": 110.0},
+        "1002": {"away_score": 107.5, "home_score": 112.5},  # exact -5.0 spread push AND 220.0 total push
+    }
+    stats = settle_snapshots(snap_dir, final_scores=final_scores)
+    assert stats["all_time"]["sample_size"] == 2
+    assert stats["post_calibration"]["sample_size"] == 1
+    # Single-snapshot game 1002 must be excluded from CLV average
+    assert stats["all_time"]["clv_sample_size"] == 1
+    assert stats["all_time"]["ml"]["avg_clv_model"] == 0.10  # 0.60 - 0.50 from game 1001 only
+    assert stats["post_calibration"]["clv_sample_size"] == 0
+    assert stats["post_calibration"]["ml"]["avg_clv_model"] is None
+    # Push settlement: stake refunded (0.0 ROI) and excluded from Brier sample
+    assert stats["post_calibration"]["spread"]["push_count"] == 1
+    assert stats["post_calibration"]["spread"]["sample_size"] == 0
+    assert stats["post_calibration"]["spread"]["ev_vs_model"]["roi"] == 0.0
+    assert stats["post_calibration"]["total"]["push_count"] == 1
+    assert stats["post_calibration"]["total"]["sample_size"] == 0
+    assert stats["post_calibration"]["total"]["ev_vs_model"]["roi"] == 0.0
