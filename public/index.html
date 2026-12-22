@@ -3,135 +3,125 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NBA Odds &amp; EV Research Terminal</title>
+  <title>NBA 讓分／大小分 EV 研究看板</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-main">
-      <div class="brand">
+    <div class="topbar-inner">
+      <div class="brand-row">
         <span class="brand-tag">NBA EV</span>
-        <h1>Odds &amp; Prediction Market Research</h1>
+        <h1>讓分／大小分研究面板</h1>
+        <span id="notice-banner" class="notice-pill">模擬研究用途；Spread/Total 校準後樣本尚小</span>
       </div>
-      <div class="meta-strip">
-        <div class="meta-item">
-          <span class="meta-label">賽程日 (ET)</span>
-          <span id="slate-date" class="mono">--</span>
+      <div class="status-grid">
+        <div class="stat-cell">
+          <span class="stat-label">香港更新時間</span>
+          <span id="updated-hkt" class="mono stat-val">--</span>
         </div>
-        <div class="meta-item">
-          <span class="meta-label">更新時間 (HKT)</span>
-          <span id="updated-hkt" class="mono">--</span>
+        <div class="stat-cell">
+          <span class="stat-label">有效賽前場次</span>
+          <span id="scheduled-count" class="mono stat-val">--</span>
         </div>
-        <div class="meta-item">
-          <span class="meta-label">最高正 EV (vs PM)</span>
-          <span id="top-ev-game" class="mono">--</span>
+        <div class="stat-cell">
+          <span class="stat-label">正 EV 單場／組合</span>
+          <span id="combo-summary-count" class="mono stat-val">--</span>
         </div>
+        <div class="stat-cell">
+          <span class="stat-label">校準後回測樣本</span>
+          <span id="post-cal-count" class="mono stat-val">--</span>
+        </div>
+      </div>
+      <div class="source-row">
+        <div class="source-lights" id="source-lights"></div>
+        <button type="button" id="btn-refresh" class="btn-secondary">重新載入</button>
       </div>
     </div>
-    <div class="source-lights" id="source-lights"></div>
   </header>
 
   <main class="container">
-    <section class="controls-bar">
-      <div class="filter-group">
-        <label class="toggle">
-          <input type="checkbox" id="filter-pos-ev" />
-          <span>只看正 EV (vs PM &gt; 0)</span>
-        </label>
-        <label class="toggle">
-          <input type="checkbox" id="filter-high-liq" />
-          <span>只看高流動性</span>
-        </label>
-        <label class="toggle">
-          <input type="checkbox" id="filter-hide-inj-risk" />
-          <span>隱藏傷兵高風險</span>
-        </label>
+    <nav class="primary-tabs" id="primary-tabs" aria-label="檢視切換">
+      <button type="button" class="nav-tab active" data-view="COMBOS">推薦組合</button>
+      <button type="button" class="nav-tab" data-view="SPREAD">讓分精選</button>
+      <button type="button" class="nav-tab" data-view="TOTAL">大小分精選</button>
+      <button type="button" class="nav-tab" data-view="ALL">全部賽事</button>
+    </nav>
+
+    <section class="panel" id="combos-section">
+      <div class="panel-header">
+        <div>
+          <h2 id="combos-title">推薦組合看板（跨場獨立・讓分／大小分）</h2>
+          <div class="small muted" id="combos-subtitle">跨場獨立計算走水 EV；單場 1/4 Kelly（≤2.5%）、2串1 1/8 Kelly（≤1.0%）、3串1（≤0.75%）</div>
+        </div>
+        <span id="combos-policy-badge" class="badge badge-blue">跨場獨立</span>
       </div>
-      <div class="sort-group">
-        <label for="sort-select">排序</label>
-        <select id="sort-select">
-          <option value="ev_vs_pm" selected>EV vs PM（高→低）</option>
-          <option value="ev_vs_model">EV vs Model（高→低）</option>
-          <option value="volume">預測市場成交量</option>
-          <option value="tipoff">開賽時間</option>
-        </select>
-        <button type="button" id="btn-refresh" class="btn-secondary">重新載入 JSON</button>
+      <div class="panel-body" id="combos-body">
+        <div class="empty-state">載入推薦組合中...</div>
       </div>
     </section>
 
-    <section class="panel">
+    <section class="panel" id="games-section">
       <div class="panel-header">
-        <div class="panel-title-tabs">
-          <h2>今日盤口與三方勝率對比</h2>
-          <div class="market-tabs" id="market-tabs">
-            <button type="button" class="tab-btn active" data-tab="ML">獨贏 (ML)</button>
-            <button type="button" class="tab-btn" data-tab="SPREAD">讓分 (Spread)</button>
-            <button type="button" class="tab-btn" data-tab="TOTAL">大小分 (O/U)</button>
-          </div>
+        <h2>今日賽事（優先呈現讓分／大小分，展開查看獨贏、傷兵與走勢）</h2>
+        <div class="header-controls">
+          <label class="toggle small">
+            <input type="checkbox" id="filter-pos-ev" />
+            <span>只看正 EV</span>
+          </label>
+          <label class="toggle small">
+            <input type="checkbox" id="filter-high-liq" />
+            <span>高流動性</span>
+          </label>
+          <label class="toggle small">
+            <input type="checkbox" id="filter-hide-inj-risk" />
+            <span>隱藏高傷兵</span>
+          </label>
+          <span id="games-count" class="mono muted small">0 場</span>
         </div>
-        <span id="games-count" class="mono muted">0 場</span>
       </div>
-      <div class="table-wrap">
-        <table class="data-table" id="games-table">
-          <thead id="games-thead">
-            <tr>
-              <th>對戰 / 開賽 (HKT) / 變盤</th>
-              <th>莊家賠率 (ML)</th>
-              <th>莊家去水<br />Book Fair</th>
-              <th>預測市場融合<br />PM Fair</th>
-              <th>模型勝率<br />Model (Raw)</th>
-              <th>EV vs PM</th>
-              <th>EV vs Model</th>
-              <th>1/4 Kelly</th>
-              <th>訊號 / 操作</th>
-            </tr>
-          </thead>
-          <tbody id="games-tbody">
-            <tr><td colspan="9" class="empty-cell">載入資料中...</td></tr>
-          </tbody>
-        </table>
+      <div class="games-list" id="games-list">
+        <div class="empty-state">載入賽事資料中...</div>
       </div>
     </section>
 
     <div class="grid-two">
-      <section class="panel">
-        <div class="panel-header">
-          <h2>歷史回測與 CLV 結算</h2>
+      <details class="panel fold-panel" open>
+        <summary class="panel-header fold-summary">
+          <h2>歷史回測摘要（預設 post_calibration）</h2>
           <span id="history-sample-badge" class="badge badge-muted">樣本: 0</span>
-        </div>
+        </summary>
         <div id="history-content" class="panel-body"></div>
-      </section>
+      </details>
 
-      <section class="panel">
-        <div class="panel-header">
-          <h2>個人模擬注單紀錄 (localStorage)</h2>
-          <div class="paper-summary mono" id="paper-summary">0 筆</div>
-        </div>
+      <details class="panel fold-panel">
+        <summary class="panel-header fold-summary">
+          <h2>個人模擬注單（localStorage）</h2>
+          <span class="paper-summary mono small" id="paper-summary">0 筆</span>
+        </summary>
         <div class="panel-body">
           <div class="paper-actions">
-            <span class="muted small">僅存於本機瀏覽器，零雲端讀寫配額</span>
+            <span class="muted small">僅存於本機瀏覽器，零雲端讀寫</span>
             <button type="button" id="btn-clear-bets" class="btn-danger-sm">清空紀錄</button>
           </div>
           <div class="table-wrap">
             <table class="data-table compact">
               <thead>
                 <tr>
-                  <th>賽事</th>
                   <th>標的</th>
                   <th>賠率</th>
-                  <th>PM 基準</th>
-                  <th>註碼%</th>
+                  <th>EV%</th>
+                  <th>模擬注碼</th>
                   <th>狀態</th>
-                  <th>操作</th>
+                  <th>刪</th>
                 </tr>
               </thead>
               <tbody id="paper-tbody">
-                <tr><td colspan="7" class="empty-cell">尚無模擬注單，請於上方賽事列點擊「+ 模擬」</td></tr>
+                <tr><td colspan="6" class="empty-cell">尚無模擬注單</td></tr>
               </tbody>
             </table>
           </div>
         </div>
-      </section>
+      </details>
     </div>
   </main>
 

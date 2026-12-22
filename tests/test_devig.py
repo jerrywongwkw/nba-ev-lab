@@ -13,7 +13,12 @@ SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from build_snapshot import _build_line_movement, compute_substantive_hash, write_snapshot_if_changed
+from build_snapshot import (
+    _build_line_movement,
+    build_recommended_combos,
+    compute_substantive_hash,
+    write_snapshot_if_changed,
+)
 from engine.backtest import compute_lagged_rolling_margins, settle_snapshots
 from engine.devig import (
     american_to_decimal,
@@ -428,3 +433,120 @@ def test_multiday_backfill_single_snapshot_clv_and_push_settlement(tmp_path: Pat
     assert stats["post_calibration"]["total"]["push_count"] == 1
     assert stats["post_calibration"]["total"]["sample_size"] == 0
     assert stats["post_calibration"]["total"]["ev_vs_model"]["roi"] == 0.0
+
+
+def test_recommended_combos_no_same_game_parlay_and_push_ev() -> None:
+    def _mock_game(
+        gkey: str,
+        away: str,
+        home: str,
+        spread: float,
+        sp_pw: float,
+        sp_pp: float,
+        sp_ev_mod: float,
+        sp_ev_pm: float | None,
+        tot_line: float,
+        tot_pw: float,
+        tot_ev_mod: float,
+        *,
+        status: str = "STATUS_SCHEDULED",
+        low_liq: bool = False,
+    ) -> dict:
+        return {
+            "game_key": gkey,
+            "status": status,
+            "away": {"abbr": away},
+            "home": {"abbr": home},
+            "analytics": {
+                "pm_low_liquidity": low_liq,
+                "movement": {"open": {"home_spread": spread, "over_under": tot_line}, "steam_flag": "STEADY"},
+                "spread_analytics": {
+                    "home_spread": spread,
+                    "away_spread_odds": -110,
+                    "home_spread_odds": -110,
+                    "model_probs": {"away_win": round(1.0 - sp_pw - sp_pp, 6), "home_win": sp_pw, "push": sp_pp},
+                    "pm_probs": {"away_win": round(1.0 - sp_pw - sp_pp, 6), "home_win": sp_pw, "push": sp_pp} if sp_ev_pm is not None else None,
+                    "ev_spread_vs_model": {"SPREAD_AWAY": -0.05, "SPREAD_HOME": sp_ev_mod},
+                    "ev_spread_vs_pm": {"SPREAD_AWAY": -0.05, "SPREAD_HOME": sp_ev_pm} if sp_ev_pm is not None else {},
+                },
+                "total_analytics": {
+                    "over_under": tot_line,
+                    "over_odds": -110,
+                    "under_odds": -110,
+                    "model_probs": {"over_win": tot_pw, "under_win": round(1.0 - tot_pw, 6), "push": 0.0},
+                    "ev_total_vs_model": {"TOTAL_OVER": tot_ev_mod, "TOTAL_UNDER": -0.05},
+                },
+            },
+        }
+
+    # Game 1: BOTH spread (+0.05 dual-track) and total (+0.04) are +EV (half-point lines)
+    g1 = _mock_game("2026-12-22_AAA_BBB", "AAA", "BBB", -3.5, 0.55, 0.0, 0.05, 0.06, 224.5, 0.545, 0.04)
+    # Game 2: Integer spread -5.0 with push=0.04 and +EV; total negative
+    g2 = _mock_game("2026-12-22_CCC_DDD", "CCC", "DDD", -5.0, 0.53, 0.04, 0.051818, 0.051818, 220.5, 0.48, -0.08)
+    # Game 3: Half-point total +EV; spread negative
+    g3 = _mock_game("2026-12-22_EEE_FFF", "EEE", "FFF", -2.5, 0.48, 0.0, -0.08, -0.07, 230.5, 0.54, 0.030909)
+    # Game 4 & 5: Low liquidity and STATUS_FINAL must be ignored
+    g4 = _mock_game("2026-12-22_GGG_HHH", "GGG", "HHH", -1.5, 0.60, 0.0, 0.14, 0.14, 215.5, 0.60, 0.14, low_liq=True)
+    g5 = _mock_game("2026-12-22_III_JJJ", "III", "JJJ", -1.5, 0.60, 0.0, 0.14, 0.14, 215.5, 0.60, 0.14, status="STATUS_FINAL")
+
+    res = build_recommended_combos([g1, g2, g3, g4, g5], post_calibration_sample_size=36)
+    assert res["meta"]["policy"] == "independent_cross_game_only"
+    assert res["meta"]["post_calibration_sample_size"] == 36
+    assert res["watchlist"] == []
+    assert len(res["singles_spread"]) == 2
+    assert len(res["singles_total"]) == 2
+    assert len(res["parlays_2"]) == 2
+    assert len(res["parlays_3"]) == 1
+
+    # No parlay may ever mix legs from the same game_key or include excluded games
+    for combo in res["parlays_2"] + res["parlays_3"]:
+        gkeys = [leg["game_key"] for leg in combo["legs"]]
+        assert len(gkeys) == len(set(gkeys))
+        assert "2026-12-22_GGG_HHH" not in gkeys
+        assert "2026-12-22_III_JJJ" not in gkeys
+
+    # Verify push-aware parlay EV formula on the 3-leg parlay (includes integer -5.0 from g2)
+    p3 = res["parlays_3"][0]
+    assert p3["has_integer_line"] is True
+    expected_ev3 = math.prod(leg["p_win"] * leg["decimal_odds"] + leg["p_push"] for leg in p3["legs"]) - 1.0
+    assert math.isclose(p3["ev_combo"], expected_ev3, abs_tol=1e-5)
+    assert 0.0 < p3["kelly_stake"] <= 0.0075
+
+    # Best 2-leg parlay must prioritize half-point (.5) games (g1 + g3) over integer line (g2)
+    assert res["parlays_2"][0]["has_integer_line"] is False
+    assert 0.0 < res["parlays_2"][0]["kelly_stake"] <= 0.01
+
+
+def test_recommended_combos_watchlist_when_no_positive_ev() -> None:
+    g1 = {
+        "game_key": "2026-12-22_AAA_BBB",
+        "status": "STATUS_SCHEDULED",
+        "away": {"abbr": "AAA"},
+        "home": {"abbr": "BBB"},
+        "analytics": {
+            "pm_low_liquidity": False,
+            "movement": {"open": {"home_spread": -2.5, "over_under": 225.5}, "steam_flag": "STEADY"},
+            "spread_analytics": {
+                "home_spread": -2.5,
+                "away_spread_odds": -110,
+                "home_spread_odds": -110,
+                "model_probs": {"away_win": 0.51, "home_win": 0.49, "push": 0.0},
+                "ev_spread_vs_model": {"SPREAD_AWAY": -0.026364, "SPREAD_HOME": -0.064545},
+            },
+            "total_analytics": {
+                "over_under": 225.5,
+                "over_odds": -110,
+                "under_odds": -110,
+                "model_probs": {"over_win": 0.52, "under_win": 0.48, "push": 0.0},
+                "ev_total_vs_model": {"TOTAL_OVER": -0.007273, "TOTAL_UNDER": -0.083636},
+            },
+        },
+    }
+    res = build_recommended_combos([g1], post_calibration_sample_size=36)
+    assert res["singles_spread"] == []
+    assert res["singles_total"] == []
+    assert res["parlays_2"] == []
+    assert res["parlays_3"] == []
+    assert len(res["watchlist"]) == 2
+    assert all(item["ev_qualified"] is False and item["kelly_stake"] == 0.0 for item in res["watchlist"])
+    assert res["watchlist"][0]["ev_combo"] >= res["watchlist"][1]["ev_combo"]

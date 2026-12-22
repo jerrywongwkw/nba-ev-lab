@@ -1,9 +1,10 @@
 "use strict";
 
 const PAPER_BETS_KEY = "nba_ev_paper_bets_v1";
-let currentGames = [];
+let todayData = null;
+let historyData = null;
+let activeView = "COMBOS"; // COMBOS | SPREAD | TOTAL | ALL
 let expandedKeys = new Set();
-let activeMarketTab = "ML";
 
 function fmtPct(val, digits = 1) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return "--";
@@ -13,29 +14,20 @@ function fmtPct(val, digits = 1) {
 function fmtSignedPct(val, digits = 2) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return "--";
   const num = Number(val) * 100;
-  const sign = num > 0 ? "+" : "";
-  return `${sign}${num.toFixed(digits)}%`;
+  return `${num > 0 ? "+" : ""}${num.toFixed(digits)}%`;
 }
 
 function fmtSignedNum(val, digits = 1) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return "--";
   const n = Number(val);
-  const sign = n > 0 ? "+" : "";
-  return `${sign}${n.toFixed(digits)}`;
+  const s = n % 1 === 0 ? n.toFixed(0) : n.toFixed(digits);
+  return `${n > 0 ? "+" : ""}${s}`;
 }
 
 function fmtAmerican(val) {
   if (val === null || val === undefined) return "--";
   const n = Number(val);
   return n > 0 ? `+${n}` : `${n}`;
-}
-
-function fmtUsd(val) {
-  if (val === null || val === undefined) return "--";
-  const n = Number(val);
-  if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
-  if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}k`;
-  return `$${n.toFixed(0)}`;
 }
 
 function fmtHkt(utcIso) {
@@ -60,13 +52,21 @@ function escHtml(str) {
     .replaceAll('"', "&quot;");
 }
 
+function comboTypeLabel(t) {
+  if (t === "SINGLE_SPREAD") return "單場讓分";
+  if (t === "SINGLE_TOTAL") return "單場大小分";
+  if (t === "PARLAY_2") return "2串1";
+  if (t === "PARLAY_3") return "3串1";
+  return t || "組合";
+}
+
 function renderSourceLights(sources) {
   const container = document.getElementById("source-lights");
   const entries = [
     ["ESPN", sources?.espn],
     ["Polymarket", sources?.polymarket],
     ["Kalshi", sources?.kalshi],
-    ["Yahoo Odds", sources?.odds_scraper],
+    ["Yahoo", sources?.odds_scraper],
   ];
   container.innerHTML = entries
     .map(([label, meta]) => {
@@ -80,121 +80,151 @@ function renderSourceLights(sources) {
     .join("");
 }
 
-function renderTopSummary(today) {
-  document.getElementById("slate-date").textContent = today.slate_date_et || "--";
-  document.getElementById("updated-hkt").textContent = fmtHkt(today.generated_at_utc);
-  renderSourceLights(today.meta?.sources);
+function renderTopStatus() {
+  if (!todayData) return;
+  const games = todayData.games || [];
+  const rc = todayData.recommended_combos || {};
+  const scheduled = games.filter((g) => String(g.status || "").toUpperCase().includes("SCHEDULED")).length;
+  const singlesCnt = (rc.singles_spread?.length || 0) + (rc.singles_total?.length || 0);
+  const parlaysCnt = (rc.parlays_2?.length || 0) + (rc.parlays_3?.length || 0);
+  const postCalN = historyData?.post_calibration?.sample_size ?? rc.meta?.post_calibration_sample_size ?? 0;
 
-  const games = today.games || [];
-  let top = null;
-  for (const g of games) {
-    const a = g.analytics || {};
-    const candidates = [
-      { ev: a.ev_vs_pm?.best, market: a.ev_vs_pm?.best_market },
-      { ev: a.spread_analytics?.ev_spread_vs_pm?.best, market: a.spread_analytics?.ev_spread_vs_pm?.best_side },
-    ];
-    for (const c of candidates) {
-      if (c.ev !== null && c.ev !== undefined && (top === null || c.ev > top.ev)) {
-        top = { key: g.game_key, ev: c.ev, market: c.market };
-      }
-    }
+  document.getElementById("updated-hkt").textContent = fmtHkt(todayData.generated_at_utc);
+  document.getElementById("scheduled-count").textContent = `${scheduled} / ${games.length} 場`;
+  document.getElementById("combo-summary-count").textContent = `${singlesCnt} 單場 / ${parlaysCnt} 串關`;
+  document.getElementById("post-cal-count").textContent = `${postCalN} 場`;
+  if (rc.meta?.small_sample_notice) {
+    document.getElementById("notice-banner").textContent = rc.meta.small_sample_notice;
   }
-  const el = document.getElementById("top-ev-game");
-  if (!top) {
-    el.textContent = "無資料";
+  renderSourceLights(todayData.meta?.sources);
+}
+
+function renderComboCard(item, rankIdx) {
+  const legs = item.legs || [];
+  const isParlay = legs.length >= 2;
+  const isHighlight = item.ev_qualified && (item.dual_track_positive || item.dual_track_count > 0 || rankIdx === 0);
+
+  const tags = [
+    `<span class="badge badge-blue">${escHtml(comboTypeLabel(item.combo_type))}</span>`,
+  ];
+  if (isParlay) tags.push(`<span class="badge badge-muted">跨場獨立</span>`);
+  if (item.has_integer_line) tags.push(`<span class="badge badge-yellow">含走水線</span>`);
+  if (item.dual_track_positive || item.dual_track_count > 0) {
+    tags.push(`<span class="badge badge-red">雙軌正EV</span>`);
+  }
+  if (!item.ev_qualified) {
+    tags.push(`<span class="badge badge-muted">觀察名單</span>`);
+  }
+
+  const legsHtml = legs
+    .map((leg) => {
+      const openTxt = leg.open_line !== null && leg.open_line !== undefined
+        ? (leg.market_type === "SPREAD"
+            ? `${fmtSignedNum(leg.open_line)}→${fmtSignedNum(leg.line)}`
+            : `${leg.open_line}→${leg.line}`)
+        : `${leg.line}`;
+      const steamTag = leg.steam_flag && leg.steam_flag !== "STEADY"
+        ? `<span class="badge badge-green">STEAM</span>`
+        : "";
+      const dualTrackTxt = leg.ev_vs_pm !== null && leg.ev_vs_pm !== undefined
+        ? `PM ${fmtSignedPct(leg.ev_vs_pm, 1)} / Mod ${fmtSignedPct(leg.ev_vs_model, 1)}`
+        : `Mod ${fmtSignedPct(leg.ev_vs_model, 1)}`;
+      return `
+        <div class="leg-row">
+          <div>
+            <div class="leg-main">${escHtml(leg.matchup)} · <span>${escHtml(leg.pick_label)}</span></div>
+            <div class="small muted mono">初→現 ${escHtml(openTxt)} · ${escHtml(dualTrackTxt)} ${steamTag}</div>
+          </div>
+          <div class="mono small"><strong>${leg.decimal_odds.toFixed(2)}</strong> (${fmtAmerican(leg.american_odds)})</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const evCls = item.ev_combo > 0 ? "ev-pos" : "ev-neg";
+  const stakeLabel = isParlay ? "1/8 Kelly" : "1/4 Kelly";
+  const payloadEnc = escHtml(JSON.stringify({
+    label: legs.map((l) => `${l.matchup.split(" @ ")[0]}/${l.pick_label}`).join(" + "),
+    odds: item.decimal_odds,
+    ev: item.ev_combo,
+    stake: item.kelly_stake,
+  }));
+
+  return `
+    <article class="combo-card ${isHighlight ? "highlight" : ""}">
+      <div class="combo-card-head">
+        <div class="combo-tags">${tags.join("")}</div>
+        <button type="button" class="btn-add-paper" data-action="add-combo-paper" data-payload="${payloadEnc}">+ 模擬</button>
+      </div>
+      <div class="combo-legs">${legsHtml}</div>
+      <div class="combo-metrics mono">
+        <div class="metric-pair">
+          <span class="muted">合成賠率</span>
+          <strong>${Number(item.decimal_odds).toFixed(2)}x</strong>
+        </div>
+        <div class="metric-pair">
+          <span class="muted">組合淨 EV</span>
+          <strong class="${evCls}">${fmtSignedPct(item.ev_combo, 2)}</strong>
+        </div>
+        <div class="metric-pair">
+          <span class="muted">保守模擬 (${stakeLabel})</span>
+          <strong>${fmtPct(item.kelly_stake, 2)}</strong>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderCombosSection() {
+  const section = document.getElementById("combos-section");
+  const titleEl = document.getElementById("combos-title");
+  const bodyEl = document.getElementById("combos-body");
+
+  if (activeView === "ALL") {
+    section.classList.add("hidden");
+    return;
+  }
+  section.classList.remove("hidden");
+
+  const rc = todayData?.recommended_combos || {};
+  let cards = [];
+  if (activeView === "SPREAD") {
+    titleEl.textContent = "讓分精選（Top 3 單場正 EV）";
+    cards = rc.singles_spread || [];
+  } else if (activeView === "TOTAL") {
+    titleEl.textContent = "大小分精選（Top 3 單場正 EV）";
+    cards = rc.singles_total || [];
   } else {
-    el.textContent = `${top.key} (${top.market} ${fmtSignedPct(top.ev)})`;
-    el.className = top.ev > 0 ? "mono ev-pos" : "mono";
+    titleEl.textContent = "推薦組合看板（跨場獨立・讓分／大小分）";
+    cards = [
+      ...(rc.parlays_2 || []),
+      ...(rc.parlays_3 || []),
+      ...(rc.singles_spread || []),
+      ...(rc.singles_total || []),
+    ];
   }
-}
 
-function getActiveTabEv(game) {
-  const a = game.analytics || {};
-  if (activeMarketTab === "SPREAD") {
-    return a.spread_analytics?.ev_spread_vs_pm?.best ?? a.spread_analytics?.ev_spread_vs_model?.best ?? -999;
+  if (!cards.length) {
+    const wl = rc.watchlist || [];
+    const wlFiltered = activeView === "SPREAD"
+      ? wl.filter((w) => w.combo_type === "SINGLE_SPREAD")
+      : activeView === "TOTAL"
+        ? wl.filter((w) => w.combo_type === "SINGLE_TOTAL")
+        : wl;
+    const wlHtml = wlFiltered.length
+      ? `<details class="watchlist-fold">
+           <summary>展開最接近門檻的觀察名單（${wlFiltered.length} 筆・未達正 EV）</summary>
+           <div class="combo-grid" style="margin-top:10px;">${wlFiltered.map((w, i) => renderComboCard(w, i + 1)).join("")}</div>
+         </details>`
+      : "";
+    bodyEl.innerHTML = `
+      <div class="empty-state">今日暫無達標正 EV 讓分／大小分組合，建議觀望</div>
+      ${wlHtml}
+    `;
+    return;
   }
-  if (activeMarketTab === "TOTAL") {
-    return a.total_analytics?.ev_total_vs_model?.best ?? -999;
-  }
-  return a.ev_vs_pm?.best ?? -999;
-}
 
-function getFilteredAndSortedGames() {
-  const onlyPosEv = document.getElementById("filter-pos-ev").checked;
-  const onlyHighLiq = document.getElementById("filter-high-liq").checked;
-  const hideInjRisk = document.getElementById("filter-hide-inj-risk").checked;
-  const sortBy = document.getElementById("sort-select").value;
-
-  const filtered = currentGames.filter((g) => {
-    const a = g.analytics || {};
-    if (onlyPosEv && !(getActiveTabEv(g) > 0)) return false;
-    if (onlyHighLiq && a.pm_low_liquidity) return false;
-    if (hideInjRisk && a.injury_risk_flag) return false;
-    return true;
-  });
-
-  filtered.sort((g1, g2) => {
-    const a1 = g1.analytics || {};
-    const a2 = g2.analytics || {};
-    if (sortBy === "ev_vs_model") {
-      const m1 = activeMarketTab === "SPREAD"
-        ? (a1.spread_analytics?.ev_spread_vs_model?.best ?? -999)
-        : activeMarketTab === "TOTAL"
-          ? (a1.total_analytics?.ev_total_vs_model?.best ?? -999)
-          : (a1.ev_vs_model?.best ?? -999);
-      const m2 = activeMarketTab === "SPREAD"
-        ? (a2.spread_analytics?.ev_spread_vs_model?.best ?? -999)
-        : activeMarketTab === "TOTAL"
-          ? (a2.total_analytics?.ev_total_vs_model?.best ?? -999)
-          : (a2.ev_vs_model?.best ?? -999);
-      return m2 - m1;
-    }
-    if (sortBy === "volume") {
-      return (a2.pm_total_volume ?? 0) - (a1.pm_total_volume ?? 0);
-    }
-    if (sortBy === "tipoff") {
-      return String(g1.start_time_utc || "").localeCompare(String(g2.start_time_utc || ""));
-    }
-    return getActiveTabEv(g2) - getActiveTabEv(g1);
-  });
-
-  return filtered;
-}
-
-function divergenceBadge(flag) {
-  if (flag === "PM_STEAM_AWAY" || flag === "PM_STEAM_HOME") {
-    return `<span class="badge badge-green">${escHtml(flag)}</span>`;
-  }
-  if (flag === "LOW_LIQUIDITY") return `<span class="badge badge-yellow">LOW_LIQ</span>`;
-  if (flag === "ALIGNED") return `<span class="badge badge-muted">ALIGNED</span>`;
-  return `<span class="badge badge-muted">${escHtml(flag || "--")}</span>`;
-}
-
-function steamBadge(steamFlag) {
-  if (!steamFlag || steamFlag === "STEADY") return "";
-  return `<span class="badge badge-green">STEAM: ${escHtml(steamFlag.replace("_STEAM", ""))}</span>`;
-}
-
-function movementLabel(mv, tab) {
-  if (!mv || !mv.open || !mv.current) return "--";
-  if (tab === "SPREAD") {
-    const o = mv.open.home_spread;
-    const c = mv.current.home_spread;
-    const d = mv.delta?.home_spread ?? 0;
-    if (o === null || c === null || o === undefined || c === undefined) return "--";
-    return `主讓 ${fmtSignedNum(o)} → ${fmtSignedNum(c)} (${fmtSignedNum(d)})`;
-  }
-  if (tab === "TOTAL") {
-    const o = mv.open.over_under;
-    const c = mv.current.over_under;
-    const d = mv.delta?.over_under ?? 0;
-    if (o === null || c === null || o === undefined || c === undefined) return "--";
-    return `總分 ${o} → ${c} (${fmtSignedNum(d)})`;
-  }
-  const o = mv.open.pm_away ?? mv.open.book_away;
-  const c = mv.current.pm_away ?? mv.current.book_away;
-  const d = mv.open.pm_away !== null ? (mv.delta?.pm_away ?? 0) : (mv.delta?.book_away ?? 0);
-  return `客勝 ${fmtPct(o, 1)} → ${fmtPct(c, 1)} (${fmtSignedPct(d, 1)})`;
+  bodyEl.innerHTML = `<div class="combo-grid">${cards.map((c, idx) => renderComboCard(c, idx)).join("")}</div>`;
 }
 
 function injuryBadgeClass(status) {
@@ -224,8 +254,8 @@ function renderSvgChart(history, key, title, formatFn, color) {
   if (pts.length < 2) {
     return `<div class="svg-chart-wrap"><div class="small muted">${escHtml(title)}：累積快照中（${pts.length}/2 筆）</div></div>`;
   }
-  const W = 320;
-  const H = 84;
+  const W = 300;
+  const H = 76;
   const padX = 10;
   const padY = 14;
   const vals = pts.map((p) => Number(p[key]));
@@ -240,318 +270,241 @@ function renderSvgChart(history, key, title, formatFn, color) {
     const y = H - padY - ((Number(p[key]) - minV) / (maxV - minV)) * (H - 2 * padY);
     return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), val: Number(p[key]), ts: p.ts };
   });
-  const polyPoints = coords.map((c) => `${c.x},${c.y}`).join(" ");
-  const circles = coords
-    .map((c) => `<circle cx="${c.x}" cy="${c.y}" r="2.5" fill="${color}" />`)
-    .join("");
+  const poly = coords.map((c) => `${c.x},${c.y}`).join(" ");
+  const dots = coords.map((c) => `<circle cx="${c.x}" cy="${c.y}" r="2.5" fill="${color}" />`).join("");
   const first = coords[0];
   const last = coords[coords.length - 1];
   return `
     <div class="svg-chart-wrap">
-      <div class="team-line small">
+      <div class="line-box-head small">
         <span class="muted">${escHtml(title)}</span>
         <span class="mono">${escHtml(formatFn(first.val))} → ${escHtml(formatFn(last.val))}</span>
       </div>
       <svg class="svg-chart" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
-        <line x1="${padX}" y1="${H - padY}" x2="${W - padX}" y2="${H - padY}" stroke="#232c3f" stroke-width="1" />
-        <polyline fill="none" stroke="${color}" stroke-width="2" points="${polyPoints}" />
-        ${circles}
-        <text x="${padX}" y="11" fill="#8b98b0" font-size="9" font-family="monospace">${escHtml(fmtHkt(first.ts))}</text>
-        <text x="${W - padX}" y="11" fill="#8b98b0" font-size="9" font-family="monospace" text-anchor="end">${escHtml(fmtHkt(last.ts))}</text>
+        <line x1="${padX}" y1="${H - padY}" x2="${W - padX}" y2="${H - padY}" stroke="#2a354b" stroke-width="1" />
+        <polyline fill="none" stroke="${color}" stroke-width="2" points="${poly}" />
+        ${dots}
+        <text x="${padX}" y="10" fill="#94a3b8" font-size="9" font-family="monospace">${escHtml(fmtHkt(first.ts))}</text>
+        <text x="${W - padX}" y="10" fill="#94a3b8" font-size="9" font-family="monospace" text-anchor="end">${escHtml(fmtHkt(last.ts))}</text>
       </svg>
     </div>
   `;
 }
 
-function renderTableHead() {
-  const thead = document.getElementById("games-thead");
-  if (activeMarketTab === "SPREAD") {
-    thead.innerHTML = `
-      <tr>
-        <th>對戰 / 開賽 (HKT) / 變盤</th>
-        <th>讓分線 &amp; 賠率</th>
-        <th>莊家去水<br />Spread Fair</th>
-        <th>PM 反推公平讓分<br />PM Prob</th>
-        <th>模型過盤率<br />Model (Margin)</th>
-        <th>EV vs PM</th>
-        <th>EV vs Model</th>
-        <th>1/4 Kelly</th>
-        <th>訊號 / 操作</th>
-      </tr>`;
-  } else if (activeMarketTab === "TOTAL") {
-    thead.innerHTML = `
-      <tr>
-        <th>對戰 / 開賽 (HKT) / 變盤</th>
-        <th>大小分 &amp; 賠率</th>
-        <th>莊家去水<br />Total Fair</th>
-        <th>市場總分基準<br />Line</th>
-        <th>模型總分過盤率<br />Model (Proj Total)</th>
-        <th>Push 走水率</th>
-        <th>EV vs Model</th>
-        <th>1/4 Kelly</th>
-        <th>訊號 / 操作</th>
-      </tr>`;
-  } else {
-    thead.innerHTML = `
-      <tr>
-        <th>對戰 / 開賽 (HKT) / 變盤</th>
-        <th>莊家賠率 (ML)</th>
-        <th>莊家去水<br />Book Fair</th>
-        <th>預測市場融合<br />PM Fair</th>
-        <th>模型勝率<br />Model (Raw)</th>
-        <th>EV vs PM</th>
-        <th>EV vs Model</th>
-        <th>1/4 Kelly</th>
-        <th>訊號 / 操作</th>
-      </tr>`;
-  }
+function getBestSpreadOrTotalEv(g) {
+  const a = g.analytics || {};
+  const sa = a.spread_analytics || {};
+  const ta = a.total_analytics || {};
+  const vals = [
+    sa.ev_spread_vs_pm?.best,
+    sa.ev_spread_vs_model?.best,
+    ta.ev_total_vs_model?.best,
+  ].filter((v) => v !== null && v !== undefined);
+  return vals.length ? Math.max(...vals) : -999;
 }
 
-function renderGamesTable() {
-  renderTableHead();
-  const games = getFilteredAndSortedGames();
-  document.getElementById("games-count").textContent = `${games.length} / ${currentGames.length} 場`;
-  const tbody = document.getElementById("games-tbody");
+function renderGamesList() {
+  const listEl = document.getElementById("games-list");
+  const allGames = todayData?.games || [];
+  const onlyPosEv = document.getElementById("filter-pos-ev").checked;
+  const onlyHighLiq = document.getElementById("filter-high-liq").checked;
+  const hideInjRisk = document.getElementById("filter-hide-inj-risk").checked;
 
-  if (!games.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">無符合篩選條件的賽事</td></tr>`;
+  const filtered = allGames.filter((g) => {
+    const a = g.analytics || {};
+    if (onlyPosEv && !(getBestSpreadOrTotalEv(g) > 0)) return false;
+    if (onlyHighLiq && a.pm_low_liquidity) return false;
+    if (hideInjRisk && a.injury_risk_flag) return false;
+    return true;
+  });
+
+  filtered.sort((g1, g2) => {
+    if (activeView === "TOTAL") {
+      return (g2.analytics?.total_analytics?.ev_total_vs_model?.best ?? -999)
+        - (g1.analytics?.total_analytics?.ev_total_vs_model?.best ?? -999);
+    }
+    return getBestSpreadOrTotalEv(g2) - getBestSpreadOrTotalEv(g1);
+  });
+
+  document.getElementById("games-count").textContent = `${filtered.length} / ${allGames.length} 場`;
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="empty-state">無符合篩選條件的賽事</div>`;
     return;
   }
 
-  const rowsHtml = [];
-  for (const g of games) {
-    const a = g.analytics || {};
-    const awayFeat = a.features?.away || {};
-    const homeFeat = a.features?.home || {};
-    const b2bAway = awayFeat.is_b2b ? `<span class="badge badge-yellow">B2B</span>` : "";
-    const b2bHome = homeFeat.is_b2b ? `<span class="badge badge-yellow">B2B</span>` : "";
-    const injRisk = a.injury_risk_flag ? `<span class="badge badge-red">INJ RISK</span>` : "";
-    const liqTag = a.pm_low_liquidity
-      ? `<span class="badge badge-yellow">低流動</span>`
-      : `<span class="badge badge-blue">高流動</span>`;
-    const mv = a.movement || {};
-    const moveText = movementLabel(mv, activeMarketTab);
-    const sBadge = steamBadge(mv.steam_flag);
-    const isExpanded = expandedKeys.has(g.game_key);
-
-    let cellsHtml = "";
-    if (activeMarketTab === "SPREAD") {
+  listEl.innerHTML = filtered
+    .map((g) => {
+      const a = g.analytics || {};
       const sa = a.spread_analytics || {};
-      const evPm = sa.ev_spread_vs_pm || {};
-      const evMod = sa.ev_spread_vs_model || {};
-      const awayLine = sa.home_spread !== null && sa.home_spread !== undefined ? fmtSignedNum(-sa.home_spread) : "--";
-      const homeLine = sa.home_spread !== null && sa.home_spread !== undefined ? fmtSignedNum(sa.home_spread) : "--";
-      const pushPct = sa.model_probs?.push ? fmtPct(sa.model_probs.push, 1) : "0.0%";
-      cellsHtml = `
-        <td class="mono">
-          <div>${escHtml(g.away.abbr)} ${awayLine} (${fmtAmerican(sa.away_spread_odds)})</div>
-          <div>${escHtml(g.home.abbr)} ${homeLine} (${fmtAmerican(sa.home_spread_odds)})</div>
-          <div class="small muted">Push ${pushPct}</div>
-        </td>
-        <td class="mono">
-          <div>${fmtPct(sa.p_book_fair?.away)}</div>
-          <div>${fmtPct(sa.p_book_fair?.home)}</div>
-          <div class="small muted">Vig ${fmtPct(sa.p_book_fair?.vig, 2)}</div>
-        </td>
-        <td class="mono">
-          <div>${fmtPct(sa.pm_probs?.away_win)}</div>
-          <div>${fmtPct(sa.pm_probs?.home_win)}</div>
-          <div class="small muted">PM公平主讓 ${fmtSignedNum(sa.pm_fair_home_spread)}</div>
-        </td>
-        <td class="mono">
-          <div>${fmtPct(sa.model_probs?.away_win)}</div>
-          <div>${fmtPct(sa.model_probs?.home_win)}</div>
-          <div class="small muted">Margin ${fmtSignedNum(a.proj_margin)}</div>
-        </td>
-        <td class="mono">
-          <div class="${evPm.best > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(evPm.best)}</div>
-          <div class="small muted">${escHtml(evPm.best_side || "--")}</div>
-        </td>
-        <td class="mono">
-          <div class="${evMod.best > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(evMod.best)}</div>
-          <div class="small muted">${escHtml(evMod.best_side || "--")}</div>
-        </td>
-        <td class="mono">
-          <div>${fmtPct(evPm.kelly_quarter, 2)}</div>
-          <div class="small muted">Mod ${fmtPct(evMod.kelly_quarter, 2)}</div>
-        </td>`;
-    } else if (activeMarketTab === "TOTAL") {
       const ta = a.total_analytics || {};
-      const evMod = ta.ev_total_vs_model || {};
-      const pushPct = ta.model_probs?.push ? fmtPct(ta.model_probs.push, 1) : "0.0%";
-      cellsHtml = `
-        <td class="mono">
-          <div>Over ${ta.over_under ?? "--"} (${fmtAmerican(ta.over_odds)})</div>
-          <div>Under ${ta.over_under ?? "--"} (${fmtAmerican(ta.under_odds)})</div>
-          <div class="small muted">${escHtml(a.provider || "-")}</div>
-        </td>
-        <td class="mono">
-          <div>O ${fmtPct(ta.p_book_fair?.over)}</div>
-          <div>U ${fmtPct(ta.p_book_fair?.under)}</div>
-          <div class="small muted">Vig ${fmtPct(ta.p_book_fair?.vig, 2)}</div>
-        </td>
-        <td class="mono">
-          <div>Line ${ta.over_under ?? "--"}</div>
-          <div class="small muted">Raw ${a.raw_proj_total ?? "--"}</div>
-        </td>
-        <td class="mono">
-          <div>O ${fmtPct(ta.model_probs?.over_win)}</div>
-          <div>U ${fmtPct(ta.model_probs?.under_win)}</div>
-          <div class="small muted">Proj ${a.proj_total ?? "--"}</div>
-        </td>
-        <td class="mono">
-          <div>${pushPct}</div>
-          <div class="small muted">${ta.model_probs?.is_integer_line ? "整數盤" : "半點盤"}</div>
-        </td>
-        <td class="mono">
-          <div class="${evMod.best > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(evMod.best)}</div>
-          <div class="small muted">${escHtml(evMod.best_side || "--")}</div>
-        </td>
-        <td class="mono">
-          <div>${fmtPct(evMod.kelly_quarter, 2)}</div>
-          <div class="small muted">1/4 Kelly</div>
-        </td>`;
-    } else {
-      const evPm = a.ev_vs_pm || {};
-      const evModel = a.ev_vs_model || {};
-      cellsHtml = `
-        <td class="mono">
-          <div>${escHtml(g.away.abbr)} ${fmtAmerican(a.away_ml)}</div>
-          <div>${escHtml(g.home.abbr)} ${fmtAmerican(a.home_ml)}</div>
-          <div class="small muted">${escHtml(a.provider || "-")} (讓分 ${a.home_spread ?? "--"})</div>
-        </td>
-        <td class="mono">
-          <div>${fmtPct(a.p_book_fair?.away)}</div>
-          <div>${fmtPct(a.p_book_fair?.home)}</div>
-          <div class="small muted">Vig ${fmtPct(a.p_book_fair?.vig, 2)}</div>
-        </td>
-        <td class="mono">
-          <div>${fmtPct(a.p_pm_fair?.away)}</div>
-          <div>${fmtPct(a.p_pm_fair?.home)}</div>
-          <div class="small">${liqTag} <span class="muted">${fmtUsd(a.pm_total_volume)}</span></div>
-        </td>
-        <td class="mono">
-          <div>${fmtPct(a.p_model_win?.away)} <span class="small muted">(${fmtPct(a.p_raw_win?.away, 0)})</span></div>
-          <div>${fmtPct(a.p_model_win?.home)} <span class="small muted">(${fmtPct(a.p_raw_win?.home, 0)})</span></div>
-          <div class="small muted">Margin ${fmtSignedNum(a.proj_margin)}</div>
-        </td>
-        <td class="mono">
-          <div class="${evPm.best > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(evPm.best)}</div>
-          <div class="small muted">${escHtml(evPm.best_market || "--")}</div>
-        </td>
-        <td class="mono">
-          <div class="${evModel.best > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(evModel.best)}</div>
-          <div class="small muted">${escHtml(evModel.best_market || "--")}</div>
-        </td>
-        <td class="mono">
-          <div>${fmtPct(evPm.kelly_quarter, 2)}</div>
-          <div class="small muted">Mod ${fmtPct(evModel.kelly_quarter, 2)}</div>
-        </td>`;
-    }
+      const mv = a.movement || {};
+      const isExp = expandedKeys.has(g.game_key);
 
-    rowsHtml.push(`
-      <tr class="game-row">
-        <td>
-          <div class="team-line">
-            <span><strong>${escHtml(g.away.abbr)}</strong> <span class="muted">(${escHtml(g.away.record || "-")})</span> ${b2bAway}</span>
-            <span class="muted">@</span>
-            <span><strong>${escHtml(g.home.abbr)}</strong> <span class="muted">(${escHtml(g.home.record || "-")})</span> ${b2bHome}</span>
-          </div>
-          <div class="small muted mono">${fmtHkt(g.start_time_utc)} · ${escHtml(g.status_detail || g.status)} ${injRisk}</div>
-          <div class="small mono muted">${escHtml(moveText)} ${sBadge}</div>
-        </td>
-        ${cellsHtml}
-        <td>
-          <div class="actions-col">
-            ${divergenceBadge(a.divergence_flag)}
-            <button type="button" data-action="toggle-detail" data-key="${escHtml(g.game_key)}">${isExpanded ? "收合" : "傷兵/走勢"}</button>
-            <button type="button" data-action="add-paper" data-key="${escHtml(g.game_key)}">+ 模擬</button>
-          </div>
-        </td>
-      </tr>
-    `);
+      const b2bAway = a.features?.away?.is_b2b ? `<span class="badge badge-yellow">客B2B</span>` : "";
+      const b2bHome = a.features?.home?.is_b2b ? `<span class="badge badge-yellow">主B2B</span>` : "";
+      const injBadge = a.injury_risk_flag ? `<span class="badge badge-red">傷兵高風險</span>` : "";
+      const steamBadge = mv.steam_flag && mv.steam_flag !== "STEADY"
+        ? `<span class="badge badge-green">${escHtml(mv.steam_flag)}</span>`
+        : "";
 
-    if (isExpanded) {
-      const pm = g.markets?.polymarket;
-      const kal = g.markets?.kalshi;
-      const pmLine = pm
-        ? `Polymarket: ${g.away.abbr} ${fmtPct(pm.away_prob)} / ${g.home.abbr} ${fmtPct(pm.home_prob)} (Vol ${fmtUsd(pm.volume)})`
-        : "Polymarket: 無資料";
-      const kalLine = kal
-        ? `Kalshi: ${g.away.abbr} ${fmtPct(kal.away?.mid_price)} / ${g.home.abbr} ${fmtPct(kal.home?.mid_price)} (Vol ${fmtUsd((kal.away?.volume || 0) + (kal.home?.volume || 0))})`
-        : "Kalshi: 無資料";
+      const hs = sa.home_spread;
+      const openHs = mv.open?.home_spread;
+      const spreadMoveTxt = hs !== null && hs !== undefined
+        ? (openHs !== null && openHs !== undefined && openHs !== hs
+            ? `初 ${fmtSignedNum(openHs)} → 現 ${fmtSignedNum(hs)}`
+            : `主讓 ${fmtSignedNum(hs)}`)
+        : "--";
+      const spEvPm = sa.ev_spread_vs_pm?.best;
+      const spEvMod = sa.ev_spread_vs_model?.best;
 
-      const probChart = renderSvgChart(
-        a.line_history,
-        "pm_away",
-        `${g.away.abbr} 預測市場勝率走勢`,
-        (v) => fmtPct(v, 1),
-        "#38bdf8"
-      );
-      const lineChart = activeMarketTab === "TOTAL"
-        ? renderSvgChart(a.line_history, "over_under", "大小分盤口線走勢", (v) => `${v}`, "#22c55e")
-        : renderSvgChart(a.line_history, "home_spread", `${g.home.abbr} 讓分盤口走勢`, (v) => fmtSignedNum(v), "#eab308");
+      const ou = ta.over_under;
+      const openOu = mv.open?.over_under;
+      const totalMoveTxt = ou !== null && ou !== undefined
+        ? (openOu !== null && openOu !== undefined && openOu !== ou
+            ? `初 ${openOu} → 現 ${ou}`
+            : `總分 ${ou}`)
+        : "--";
+      const totEvMod = ta.ev_total_vs_model?.best;
 
-      rowsHtml.push(`
-        <tr class="detail-row">
-          <td colspan="9">
-            <div class="detail-box">
-              ${renderInjuryList(g.away.abbr, g.injuries?.away)}
-              ${renderInjuryList(g.home.abbr, g.injuries?.home)}
-              <div>
-                <strong>盤口變動與市場明細</strong>
-                <div class="small mono muted" style="margin-top:6px;">${escHtml(pmLine)}</div>
-                <div class="small mono muted">${escHtml(kalLine)}</div>
-                <div class="small mono muted">${escHtml(g.away.abbr)} NetRtg ${awayFeat.net_rating ?? "--"} (Off ${awayFeat.avg_pts_for ?? "--"}, Rest ${awayFeat.rest_days ?? "-"}d)</div>
-                <div class="small mono muted">${escHtml(g.home.abbr)} NetRtg ${homeFeat.net_rating ?? "--"} (Off ${homeFeat.avg_pts_for ?? "--"}, Rest ${homeFeat.rest_days ?? "-"}d)</div>
-                ${probChart}
-                ${lineChart}
+      let detailHtml = "";
+      if (isExp) {
+        const mlEvPm = a.ev_vs_pm || {};
+        const mlEvMod = a.ev_vs_model || {};
+        detailHtml = `
+          <div class="detail-panel">
+            <div>
+              <strong>獨贏 (ML) 與三方勝率</strong>
+              <div class="mono small muted" style="margin-top:6px;">
+                <div>賠率：${escHtml(g.away.abbr)} ${fmtAmerican(a.away_ml)} / ${escHtml(g.home.abbr)} ${fmtAmerican(a.home_ml)} (${escHtml(a.provider || "-")})</div>
+                <div>莊家去水：${fmtPct(a.p_book_fair?.away)} / ${fmtPct(a.p_book_fair?.home)} (Vig ${fmtPct(a.p_book_fair?.vig, 2)})</div>
+                <div>預測市場：${fmtPct(a.p_pm_fair?.away)} / ${fmtPct(a.p_pm_fair?.home)} (${a.pm_low_liquidity ? "低流動" : "高流動"})</div>
+                <div>校準模型：${fmtPct(a.p_model_win?.away)} / ${fmtPct(a.p_model_win?.home)} (Margin ${fmtSignedNum(a.proj_margin)})</div>
+                <div>ML EV：PM ${fmtSignedPct(mlEvPm.best)} (${escHtml(mlEvPm.best_market || "-")}) · Mod ${fmtSignedPct(mlEvMod.best)}</div>
               </div>
             </div>
-          </td>
-        </tr>
-      `);
-    }
-  }
+            <div>
+              ${renderInjuryList(g.away.abbr, g.injuries?.away)}
+              <div style="margin-top:8px;">${renderInjuryList(g.home.abbr, g.injuries?.home)}</div>
+            </div>
+            <div>
+              <strong>盤口變盤折線圖 (SVG)</strong>
+              ${renderSvgChart(a.line_history, "home_spread", `${g.home.abbr} 主讓分走勢`, (v) => fmtSignedNum(v), "#eab308")}
+              ${renderSvgChart(a.line_history, "over_under", "大小分盤口走勢", (v) => `${v}`, "#22c55e")}
+            </div>
+          </div>
+        `;
+      }
 
-  tbody.innerHTML = rowsHtml.join("");
+      return `
+        <div class="game-item">
+          <div class="game-top">
+            <div class="game-matchup">
+              <span>${escHtml(g.away.abbr)} <span class="muted small">(${escHtml(g.away.record || "-")})</span> @ ${escHtml(g.home.abbr)} <span class="muted small">(${escHtml(g.home.record || "-")})</span></span>
+              ${b2bAway}${b2bHome}${injBadge}${steamBadge}
+            </div>
+            <div class="header-controls">
+              <span class="mono small muted">${fmtHkt(g.start_time_utc)} · ${escHtml(g.status_detail || g.status)}</span>
+              <button type="button" data-action="toggle-detail" data-key="${escHtml(g.game_key)}">${isExp ? "收合詳情" : "展開獨贏／傷兵／走勢"}</button>
+            </div>
+          </div>
+
+          <div class="game-lines-grid mono small">
+            <div class="line-box">
+              <div class="line-box-head">
+                <strong>讓分 (Spread)</strong>
+                <span class="muted">${escHtml(spreadMoveTxt)}</span>
+              </div>
+              <div>${escHtml(g.away.abbr)} ${hs !== null && hs !== undefined ? fmtSignedNum(-hs) : "--"} (${fmtAmerican(sa.away_spread_odds)}) · ${escHtml(g.home.abbr)} ${hs !== null && hs !== undefined ? fmtSignedNum(hs) : "--"} (${fmtAmerican(sa.home_spread_odds)})</div>
+              <div>
+                PM EV <span class="${spEvPm > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(spEvPm)}</span> (${escHtml(sa.ev_spread_vs_pm?.best_side || "-")}) ·
+                Mod EV <span class="${spEvMod > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(spEvMod)}</span>
+              </div>
+            </div>
+
+            <div class="line-box">
+              <div class="line-box-head">
+                <strong>大小分 (O/U)</strong>
+                <span class="muted">${escHtml(totalMoveTxt)} (Proj ${a.proj_total ?? "--"})</span>
+              </div>
+              <div>Over ${ou ?? "--"} (${fmtAmerican(ta.over_odds)}) · Under ${ou ?? "--"} (${fmtAmerican(ta.under_odds)})</div>
+              <div>
+                模型過盤 O ${fmtPct(ta.model_probs?.over_win)} / U ${fmtPct(ta.model_probs?.under_win)} ·
+                Mod EV <span class="${totEvMod > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(totEvMod)}</span> (${escHtml(ta.ev_total_vs_model?.best_side || "-")})
+              </div>
+            </div>
+          </div>
+          ${detailHtml}
+        </div>
+      `;
+    })
+    .join("");
 }
 
 function renderHistory(stats) {
   const badge = document.getElementById("history-sample-badge");
   const container = document.getElementById("history-content");
-  const sampleSize = stats?.sample_size ?? 0;
-  badge.textContent = `樣本: ${sampleSize}`;
+  const post = stats?.post_calibration || {};
+  const all = stats?.all_time || {};
+  const useBlock = (post.sample_size || 0) > 0 ? post : all;
+  const label = (post.sample_size || 0) > 0 ? `post_calibration (≥ ${stats.calibration_start_date})` : "all_time";
+  badge.textContent = `校準後 ${post.sample_size || 0} 場 / 全期 ${all.sample_size || 0} 場`;
 
-  if (sampleSize === 0) {
-    container.innerHTML = `
-      <div class="kpi-grid">
-        <div class="kpi-card"><div class="small muted">樣本數</div><div class="kpi-val mono">0</div></div>
-        <div class="kpi-card"><div class="small muted">Brier Score</div><div class="kpi-val mono">--</div></div>
-        <div class="kpi-card"><div class="small muted">Log Loss</div><div class="kpi-val mono">--</div></div>
-        <div class="kpi-card"><div class="small muted">Avg CLV%</div><div class="kpi-val mono">--</div></div>
-        <div class="kpi-card"><div class="small muted">模擬 ROI</div><div class="kpi-val mono">--</div></div>
-      </div>
-      <div class="muted">等待歷史快照完賽結算：目前無已結算場次，已自動留存今日開盤快照於 <span class="mono">data/snapshots/</span>，待賽後更新終盤與賽果即自動顯示 CLV 統計。</div>
-    `;
+  if (!useBlock.sample_size) {
+    container.innerHTML = `<div class="muted">等待歷史快照完賽結算，目前無已結算場次。</div>`;
     return;
   }
 
+  const ml = useBlock.ml || {};
+  const sp = useBlock.spread || {};
+  const tot = useBlock.total || {};
   container.innerHTML = `
-    <div class="kpi-grid">
-      <div class="kpi-card"><div class="small muted">樣本數</div><div class="kpi-val mono">${sampleSize}</div></div>
-      <div class="kpi-card"><div class="small muted">Brier Score</div><div class="kpi-val mono">${stats.brier_score ?? "--"}</div></div>
-      <div class="kpi-card"><div class="small muted">Log Loss</div><div class="kpi-val mono">${stats.log_loss ?? "--"}</div></div>
-      <div class="kpi-card"><div class="small muted">Avg CLV%</div><div class="kpi-val mono">${fmtSignedPct(stats.avg_clv)}</div></div>
-      <div class="kpi-card"><div class="small muted">模擬 ROI</div><div class="kpi-val mono">${fmtSignedPct(stats.roi)}</div></div>
+    <div class="small muted" style="margin-bottom:8px;">顯示範圍：${escHtml(label)} · 有效 CLV 樣本 ${useBlock.clv_sample_size ?? 0} 場（已排除 ${useBlock.single_snapshot_count ?? 0} 場單點快照）</div>
+    <div class="table-wrap">
+      <table class="data-table mono">
+        <thead>
+          <tr>
+            <th>盤口</th>
+            <th>樣本/Push</th>
+            <th>Model Brier</th>
+            <th>CLV%</th>
+            <th>EV vs PM ROI</th>
+            <th>EV vs Model ROI</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>ML 獨贏</td>
+            <td>${ml.sample_size ?? 0} / 0</td>
+            <td>${ml.brier_model ?? "--"}</td>
+            <td>${fmtSignedPct(ml.avg_clv_model)}</td>
+            <td>${fmtSignedPct(ml.ev_vs_pm?.roi)} (${ml.ev_vs_pm?.bets ?? 0})</td>
+            <td>${fmtSignedPct(ml.ev_vs_model?.roi)} (${ml.ev_vs_model?.bets ?? 0})</td>
+          </tr>
+          <tr>
+            <td>Spread 讓分</td>
+            <td>${sp.sample_size ?? 0} / ${sp.push_count ?? 0}</td>
+            <td>${sp.brier_model ?? "--"}</td>
+            <td>--</td>
+            <td>${fmtSignedPct(sp.ev_vs_pm?.roi)} (${sp.ev_vs_pm?.bets ?? 0})</td>
+            <td>${fmtSignedPct(sp.ev_vs_model?.roi)} (${sp.ev_vs_model?.bets ?? 0})</td>
+          </tr>
+          <tr>
+            <td>Total 大小分</td>
+            <td>${tot.sample_size ?? 0} / ${tot.push_count ?? 0}</td>
+            <td>${tot.brier_model ?? "--"}</td>
+            <td>--</td>
+            <td>--</td>
+            <td>${fmtSignedPct(tot.ev_vs_model?.roi)} (${tot.ev_vs_model?.bets ?? 0})</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   `;
 }
 
 function loadPaperBets() {
   try {
-    const raw = localStorage.getItem(PAPER_BETS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
+    const parsed = JSON.parse(localStorage.getItem(PAPER_BETS_KEY) || "[]");
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -562,84 +515,26 @@ function savePaperBets(bets) {
   localStorage.setItem(PAPER_BETS_KEY, JSON.stringify(bets));
 }
 
-function addPaperBetForGame(gameKey) {
-  const g = currentGames.find((x) => x.game_key === gameKey);
-  if (!g) return;
-  const a = g.analytics || {};
-
-  let market = "ML_AWAY";
-  let odds = a.away_ml;
-  let refProb = a.p_pm_fair?.away;
-  let kelly = a.ev_vs_pm?.kelly_quarter ?? 0;
-
-  if (activeMarketTab === "SPREAD") {
-    const sa = a.spread_analytics || {};
-    const ev = sa.ev_spread_vs_pm || {};
-    const isHome = ev.best_side === "SPREAD_HOME";
-    market = ev.best_side || "SPREAD_AWAY";
-    odds = isHome ? sa.home_spread_odds : sa.away_spread_odds;
-    refProb = isHome ? sa.pm_probs?.home_win : sa.pm_probs?.away_win;
-    kelly = ev.kelly_quarter ?? 0;
-  } else if (activeMarketTab === "TOTAL") {
-    const ta = a.total_analytics || {};
-    const ev = ta.ev_total_vs_model || {};
-    const isUnder = ev.best_side === "TOTAL_UNDER";
-    market = ev.best_side || "TOTAL_OVER";
-    odds = isUnder ? ta.under_odds : ta.over_odds;
-    refProb = isUnder ? ta.model_probs?.under_win : ta.model_probs?.over_win;
-    kelly = ev.kelly_quarter ?? 0;
-  } else {
-    const evPm = a.ev_vs_pm || {};
-    const isHome = evPm.best_side === "home";
-    market = evPm.best_market || "ML_AWAY";
-    odds = isHome ? a.home_ml : a.away_ml;
-    refProb = isHome ? a.p_pm_fair?.home : a.p_pm_fair?.away;
-    kelly = evPm.kelly_quarter ?? 0;
-  }
-
-  const bets = loadPaperBets();
-  bets.unshift({
-    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    game_key: g.game_key,
-    market,
-    odds,
-    pm_prob: refProb,
-    kelly_pct: kelly,
-    status: "PENDING",
-  });
-  savePaperBets(bets);
-  renderPaperBets();
-}
-
 function renderPaperBets() {
   const bets = loadPaperBets();
   const tbody = document.getElementById("paper-tbody");
   const summary = document.getElementById("paper-summary");
-
-  let wins = 0;
-  let settled = 0;
-  for (const b of bets) {
-    if (b.status === "WIN" || b.status === "LOSS") {
-      settled += 1;
-      if (b.status === "WIN") wins += 1;
-    }
-  }
-  summary.textContent = settled ? `${bets.length} 筆 · 勝率 ${wins}/${settled}` : `${bets.length} 筆`;
+  const settled = bets.filter((b) => b.status === "WIN" || b.status === "LOSS");
+  const wins = settled.filter((b) => b.status === "WIN").length;
+  summary.textContent = settled.length ? `${bets.length} 筆 · ${wins}/${settled.length}` : `${bets.length} 筆`;
 
   if (!bets.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">尚無模擬注單，請於上方賽事列點擊「+ 模擬」</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">尚無模擬注單，請於上方卡片點擊「+ 模擬」</td></tr>`;
     return;
   }
-
   tbody.innerHTML = bets
     .map(
       (b) => `
       <tr class="mono">
-        <td>${escHtml(b.game_key)}</td>
-        <td>${escHtml(b.market)}</td>
-        <td>${fmtAmerican(b.odds)}</td>
-        <td>${fmtPct(b.pm_prob)}</td>
-        <td>${fmtPct(b.kelly_pct, 2)}</td>
+        <td>${escHtml(b.label || b.game_key)}</td>
+        <td>${b.odds ? Number(b.odds).toFixed(2) : "--"}</td>
+        <td>${fmtSignedPct(b.ev)}</td>
+        <td>${fmtPct(b.stake ?? b.kelly_pct, 2)}</td>
         <td>
           <select data-action="bet-status" data-id="${escHtml(b.id)}">
             <option value="PENDING" ${b.status === "PENDING" ? "selected" : ""}>PENDING</option>
@@ -655,6 +550,12 @@ function renderPaperBets() {
     .join("");
 }
 
+function renderAll() {
+  renderTopStatus();
+  renderCombosSection();
+  renderGamesList();
+}
+
 async function loadAll() {
   try {
     const [todayResp, histResp] = await Promise.all([
@@ -662,51 +563,61 @@ async function loadAll() {
       fetch("./data/history_stats.json", { cache: "no-store" }),
     ]);
     if (!todayResp.ok) throw new Error(`today.json HTTP ${todayResp.status}`);
-    const today = await todayResp.json();
-    currentGames = today.games || [];
-    renderTopSummary(today);
-    renderGamesTable();
-
-    if (histResp.ok) {
-      const hist = await histResp.json();
-      renderHistory(hist);
-    } else {
-      renderHistory({ sample_size: 0 });
-    }
+    todayData = await todayResp.json();
+    historyData = histResp.ok ? await histResp.json() : { all_time: { sample_size: 0 }, post_calibration: { sample_size: 0 } };
+    renderAll();
+    renderHistory(historyData);
   } catch (err) {
-    document.getElementById("games-tbody").innerHTML =
-      `<tr><td colspan="9" class="empty-cell">讀取失敗：${escHtml(err.message)}</td></tr>`;
+    document.getElementById("combos-body").innerHTML = `<div class="empty-state">讀取失敗：${escHtml(err.message)}</div>`;
+    document.getElementById("games-list").innerHTML = `<div class="empty-state">讀取失敗：${escHtml(err.message)}</div>`;
   }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  ["filter-pos-ev", "filter-high-liq", "filter-hide-inj-risk", "sort-select"].forEach((id) => {
-    document.getElementById(id).addEventListener("change", renderGamesTable);
+  document.getElementById("primary-tabs").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-view]");
+    if (!btn) return;
+    activeView = btn.dataset.view;
+    document.querySelectorAll("#primary-tabs .nav-tab").forEach((el) => {
+      el.classList.toggle("active", el.dataset.view === activeView);
+    });
+    renderCombosSection();
+    renderGamesList();
+  });
+
+  ["filter-pos-ev", "filter-high-liq", "filter-hide-inj-risk"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", renderGamesList);
   });
   document.getElementById("btn-refresh").addEventListener("click", loadAll);
 
-  document.getElementById("market-tabs").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-tab]");
+  document.getElementById("combos-body").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-action='add-combo-paper']");
     if (!btn) return;
-    activeMarketTab = btn.dataset.tab;
-    document.querySelectorAll("#market-tabs .tab-btn").forEach((el) => {
-      el.classList.toggle("active", el.dataset.tab === activeMarketTab);
-    });
-    renderGamesTable();
+    try {
+      const data = JSON.parse(btn.dataset.payload);
+      const bets = loadPaperBets();
+      bets.unshift({
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        label: data.label,
+        odds: data.odds,
+        ev: data.ev,
+        stake: data.stake,
+        status: "PENDING",
+      });
+      savePaperBets(bets);
+      renderPaperBets();
+    } catch {
+      // Ignore malformed payload
+    }
   });
 
-  document.getElementById("games-tbody").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-action]");
+  document.getElementById("games-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-action='toggle-detail']");
     if (!btn) return;
-    const action = btn.dataset.action;
     const key = btn.dataset.key;
-    if (action === "toggle-detail") {
-      if (expandedKeys.has(key)) expandedKeys.delete(key);
-      else expandedKeys.add(key);
-      renderGamesTable();
-    } else if (action === "add-paper") {
-      addPaperBetForGame(key);
-    }
+    if (expandedKeys.has(key)) expandedKeys.delete(key);
+    else expandedKeys.add(key);
+    renderGamesList();
   });
 
   document.getElementById("paper-tbody").addEventListener("change", (e) => {
