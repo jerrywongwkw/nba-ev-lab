@@ -632,8 +632,13 @@ function renderWeeklyHistory() {
   }
 
   const meta = weeklyData.meta || {};
-  const weeks = weeklyData.weeks || [];
-  statusEl.textContent = `${meta.cycle_rule || "每週一 06:00 HKT"} · 上次更新：${meta.last_settled_at_hkt || "--"} · 下次結算：${meta.next_settlement_hkt || "--"}`;
+  const windowWeeks = meta.window_weeks || 12;
+  const totalAvail = meta.total_available_weeks ?? (weeklyData.weeks || []).length;
+  const weeks = (weeklyData.weeks || []).slice(0, windowWeeks);
+  const accumText = totalAvail < windowWeeks
+    ? `目前累積 ${totalAvail} / ${windowWeeks} 週`
+    : `共累積 ${totalAvail} 週（顯示最新 ${weeks.length} 週）`;
+  statusEl.textContent = `顯示最近 ${windowWeeks} 週（每週一 06:00 HKT 結算） · ${accumText} · 上次更新：${meta.last_settled_at_hkt || "--"}`;
 
   if (!selectedWeekId || !weeks.some((w) => w.week_id === selectedWeekId)) {
     selectedWeekId = weeks[0].week_id;

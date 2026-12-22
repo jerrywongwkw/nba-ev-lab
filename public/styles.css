@@ -569,12 +569,17 @@ button:hover {
 /* Weekly History View */
 .week-switcher {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  white-space: nowrap;
   gap: 8px;
+  padding-bottom: 6px;
   margin-bottom: 14px;
+  -webkit-overflow-scrolling: touch;
 }
 
 .week-btn {
+  flex: 0 0 auto;
   background: var(--surface-alt);
   color: var(--text);
   border: 1px solid var(--border);

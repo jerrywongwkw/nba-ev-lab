@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 HKT = timezone(timedelta(hours=8))
 CALIBRATION_CUTOFF = "2026-12-18"
 CYCLE_RULE_TEXT = "每週一 06:00 HKT 自動結算"
+MAX_DISPLAY_WEEKS = 12
 
 
 def _parse_utc(iso_str: str | None) -> datetime | None:
@@ -784,16 +785,21 @@ def build_weekly_history(
             }
         )
 
+    total_available_weeks = len(weeks_list)
+    display_weeks = weeks_list[:MAX_DISPLAY_WEEKS]
+
     payload = {
         "meta": {
             "cycle_rule": CYCLE_RULE_TEXT,
+            "window_weeks": MAX_DISPLAY_WEEKS,
+            "total_available_weeks": total_available_weeks,
             "current_week_id": current_bucket["week_id"],
             "latest_closed_week_id": latest_closed_week_id,
             "next_settlement_hkt": current_bucket["end_hkt"],
             "last_settled_at_hkt": now_dt.astimezone(HKT).strftime("%Y-%m-%d %H:%M HKT"),
             "calibration_cutoff": calibration_cutoff,
         },
-        "weeks": weeks_list,
+        "weeks": display_weeks,
     }
 
     if output_path is not None:

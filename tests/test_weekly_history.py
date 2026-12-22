@@ -174,3 +174,42 @@ def test_weekly_history_hash_skips_redundant_write(tmp_path: Path) -> None:
     assert r2["_changed"] is False
     assert r2["_sha256"] == r1["_sha256"]
     assert out_file.read_text(encoding="utf-8") == raw1
+
+
+def test_weekly_history_caps_at_12_weeks_from_14_weeks(tmp_path: Path) -> None:
+    snap_dir = tmp_path / "snapshots"
+    snap_dir.mkdir()
+
+    # Create 14 distinct weekly games spaced 7 days apart (newest is 2027-03-22 week)
+    base_mon = datetime(2026, 12, 21, 10, 0, 0, tzinfo=HKT)
+    scores: dict[str, dict[str, float]] = {}
+    expected_week_ids: list[str] = []
+
+    for i in range(14):
+        dt_hkt = base_mon + timedelta(days=7 * i)
+        dt_utc = dt_hkt.astimezone(timezone.utc)
+        et_date = dt_hkt.date().isoformat()
+        eid = f"70{i:02d}"
+        gkey = f"{et_date}_AAA_BBB"
+        game = _make_snapshot_game(gkey, eid, et_date, dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        snap = {
+            "generated_at_utc": (dt_utc - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "slate_date_et": et_date.replace("-", ""),
+            "games": [game],
+        }
+        (snap_dir / f"w_{i:02d}.json").write_text(json.dumps(snap), encoding="utf-8")
+        scores[eid] = {"away_score": 100.0, "home_score": 112.0}
+        expected_week_ids.append(get_week_bucket(dt_utc)["week_id"])
+
+    now_latest = (base_mon + timedelta(days=7 * 13 + 1)).astimezone(timezone.utc)
+    res = build_weekly_history(snap_dir, final_scores=scores, now_utc=now_latest)
+
+    assert res["meta"]["window_weeks"] == 12
+    assert res["meta"]["total_available_weeks"] == 14
+    assert len(res["weeks"]) == 12
+
+    returned_ids = [w["week_id"] for w in res["weeks"]]
+    # Must retain the newest 12 weeks (reverse chronological) and drop oldest 2 weeks
+    assert returned_ids == list(reversed(expected_week_ids[2:]))
+    assert expected_week_ids[0] not in returned_ids
+    assert expected_week_ids[1] not in returned_ids
