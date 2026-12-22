@@ -166,7 +166,7 @@ body {
 /* High-contrast Blue-bg White-text active tab bar */
 .primary-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 8px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -566,14 +566,106 @@ button:hover {
   display: none !important;
 }
 
+/* Weekly History View */
+.week-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.week-btn {
+  background: var(--surface-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 7px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.week-btn.closed-highlight {
+  background: var(--highlight-bg);
+  color: var(--highlight-text);
+  border: 2px solid var(--highlight-border);
+}
+
+.week-btn.active {
+  background: var(--blue-active);
+  color: #ffffff;
+  border-color: #2563eb;
+}
+
+.week-btn.active.closed-highlight {
+  background: var(--blue-active);
+  color: #ffffff;
+  border: 2px solid var(--highlight-border);
+}
+
+.weekly-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.weekly-kpi-card {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.weekly-kpi-card.primary-kpi {
+  border-color: rgba(59, 130, 246, 0.5);
+}
+
+.weekly-notice {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(234, 179, 8, 0.1);
+  border: 1px solid rgba(234, 179, 8, 0.35);
+  color: #fde68a;
+  font-size: 12px;
+}
+
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.filter-pill {
+  background: var(--surface-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.filter-pill.active {
+  background: var(--blue-active);
+  color: #ffffff;
+  border-color: #2563eb;
+}
+
 @media (max-width: 640px) {
   .primary-tabs {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(3, 1fr);
   }
   .status-grid {
     grid-template-columns: repeat(2, 1fr);
   }
-  .combo-grid {
+  .combo-grid,
+  .weekly-kpi-grid {
     grid-template-columns: 1fr;
   }
 }

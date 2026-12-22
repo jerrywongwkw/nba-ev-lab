@@ -45,7 +45,21 @@
       <button type="button" class="nav-tab" data-view="SPREAD">讓分精選</button>
       <button type="button" class="nav-tab" data-view="TOTAL">大小分精選</button>
       <button type="button" class="nav-tab" data-view="ALL">全部賽事</button>
+      <button type="button" class="nav-tab" data-view="HISTORY">過往紀錄</button>
     </nav>
+
+    <section class="panel hidden" id="weekly-history-section">
+      <div class="panel-header">
+        <div>
+          <h2>過往週期結算紀錄（每週一 06:00 HKT）</h2>
+          <div class="small muted" id="weekly-status-line">載入週期結算狀態中...</div>
+        </div>
+        <span id="weekly-countdown" class="badge badge-blue mono">下次結算倒數 --</span>
+      </div>
+      <div class="panel-body" id="weekly-history-body">
+        <div class="empty-state">載入過往週期紀錄中...</div>
+      </div>
+    </section>
 
     <section class="panel" id="combos-section">
       <div class="panel-header">

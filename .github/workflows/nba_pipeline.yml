@@ -11,6 +11,8 @@ on:
     - cron: "43 2 * * *"
     # HKT 15:17 (Post-game backfill & CLV settlement)
     - cron: "17 7 * * *"
+    # HKT Mon 06:07 (Weekly Mon 06:00 HKT cycle settlement)
+    - cron: "7 22 * * 0"
 
 permissions:
   contents: write
@@ -34,17 +36,17 @@ jobs:
       - name: Run snapshot and analytics pipeline
         run: python src/build_snapshot.py
 
-      - name: Check changed files in public/ and data/snapshots/
+      - name: Check changed files in public/, data/snapshots/, and combo_ledger
         id: changes
         run: |
           PUBLIC_DIFF="$(git status --porcelain public/)"
-          SNAP_DIFF="$(git status --porcelain data/snapshots/)"
+          DATA_DIFF="$(git status --porcelain data/snapshots/ data/combo_ledger.json 2>/dev/null || true)"
           if [ -n "$PUBLIC_DIFF" ]; then
             echo "public_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "public_changed=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ -n "$PUBLIC_DIFF" ] || [ -n "$SNAP_DIFF" ]; then
+          if [ -n "$PUBLIC_DIFF" ] || [ -n "$DATA_DIFF" ]; then
             echo "any_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "any_changed=false" >> "$GITHUB_OUTPUT"
@@ -56,6 +58,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/ data/snapshots/
+          if [ -f data/combo_ledger.json ]; then
+            git add data/combo_ledger.json
+          fi
           if ! git diff --cached --quiet; then
             git commit -m "chore(data): update NBA odds snapshot [skip ci]"
             git push

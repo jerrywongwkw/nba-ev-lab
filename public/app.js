@@ -3,7 +3,11 @@
 const PAPER_BETS_KEY = "nba_ev_paper_bets_v1";
 let todayData = null;
 let historyData = null;
-let activeView = "COMBOS"; // COMBOS | SPREAD | TOTAL | ALL
+let weeklyData = null;
+let weeklyError = null;
+let selectedWeekId = null;
+let weeklyMarketFilter = "ALL";
+let activeView = "COMBOS"; // COMBOS | SPREAD | TOTAL | ALL | HISTORY
 let expandedKeys = new Set();
 
 function fmtPct(val, digits = 1) {
@@ -180,7 +184,7 @@ function renderCombosSection() {
   const titleEl = document.getElementById("combos-title");
   const bodyEl = document.getElementById("combos-body");
 
-  if (activeView === "ALL") {
+  if (activeView === "ALL" || activeView === "HISTORY") {
     section.classList.add("hidden");
     return;
   }
@@ -304,6 +308,12 @@ function getBestSpreadOrTotalEv(g) {
 }
 
 function renderGamesList() {
+  const gamesSection = document.getElementById("games-section");
+  if (activeView === "HISTORY") {
+    gamesSection.classList.add("hidden");
+    return;
+  }
+  gamesSection.classList.remove("hidden");
   const listEl = document.getElementById("games-list");
   const allGames = todayData?.games || [];
   const onlyPosEv = document.getElementById("filter-pos-ev").checked;
@@ -550,10 +560,189 @@ function renderPaperBets() {
     .join("");
 }
 
+function computeNextMonday6amHktCountdown() {
+  const nowMs = Date.now();
+  const hktOffsetMs = 8 * 3600 * 1000;
+  const hktNow = new Date(nowMs + hktOffsetMs);
+  const shifted = new Date(hktNow.getTime() - 6 * 3600 * 1000);
+  const dow = shifted.getUTCDay(); // 0=Sun, 1=Mon, ...
+  const daysSinceMon = (dow + 6) % 7;
+  const monStartMs = Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate() - daysSinceMon,
+    6,
+    0,
+    0
+  );
+  const nextMonMs = monStartMs + 7 * 86400 * 1000 - hktOffsetMs;
+  const diffSec = Math.max(0, Math.floor((nextMonMs - nowMs) / 1000));
+  const d = Math.floor(diffSec / 86400);
+  const h = Math.floor((diffSec % 86400) / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  return `${d}天 ${h}小時 ${m}分`;
+}
+
+function updateWeeklyCountdown() {
+  const el = document.getElementById("weekly-countdown");
+  if (el) el.textContent = `下次結算倒數 ${computeNextMonday6amHktCountdown()}`;
+}
+
+function fmtUnits(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "--";
+  const n = Number(val);
+  return `${n > 0 ? "+" : ""}${n.toFixed(2)}u`;
+}
+
+function resultBadge(res) {
+  if (res === "WIN") return `<span class="badge badge-green">WIN</span>`;
+  if (res === "LOSS") return `<span class="badge badge-red">LOSS</span>`;
+  if (res === "PUSH") return `<span class="badge badge-yellow">PUSH</span>`;
+  return `<span class="badge badge-muted">PENDING</span>`;
+}
+
+function weekStateLabel(state) {
+  if (state === "IN_PROGRESS") return "進行中";
+  if (state === "SETTLING_PENDING") return "待補完賽";
+  if (state === "FINALIZED") return "已結算";
+  return state || "";
+}
+
+function renderWeeklyHistory() {
+  const section = document.getElementById("weekly-history-section");
+  const bodyEl = document.getElementById("weekly-history-body");
+  const statusEl = document.getElementById("weekly-status-line");
+
+  if (activeView !== "HISTORY") {
+    section.classList.add("hidden");
+    return;
+  }
+  section.classList.remove("hidden");
+  updateWeeklyCountdown();
+
+  if (weeklyError) {
+    statusEl.textContent = "無法讀取週期紀錄";
+    bodyEl.innerHTML = `<div class="empty-state">暫時無法載入 weekly_history.json（${escHtml(weeklyError)}），不影響今日盤口瀏覽。</div>`;
+    return;
+  }
+  if (!weeklyData || !(weeklyData.weeks || []).length) {
+    statusEl.textContent = "每週一 06:00 HKT 自動結算";
+    bodyEl.innerHTML = `<div class="empty-state">尚無週期結算紀錄</div>`;
+    return;
+  }
+
+  const meta = weeklyData.meta || {};
+  const weeks = weeklyData.weeks || [];
+  statusEl.textContent = `${meta.cycle_rule || "每週一 06:00 HKT"} · 上次更新：${meta.last_settled_at_hkt || "--"} · 下次結算：${meta.next_settlement_hkt || "--"}`;
+
+  if (!selectedWeekId || !weeks.some((w) => w.week_id === selectedWeekId)) {
+    selectedWeekId = weeks[0].week_id;
+  }
+  const activeWeek = weeks.find((w) => w.week_id === selectedWeekId) || weeks[0];
+
+  const switcherHtml = weeks
+    .map((w) => {
+      const isSelected = w.week_id === activeWeek.week_id;
+      const isLatestClosed = w.week_id === meta.latest_closed_week_id && (w.state === "FINALIZED" || w.state === "SETTLING_PENDING");
+      const tag = isLatestClosed ? " ★最新週結算" : "";
+      return `<button type="button" class="week-btn ${isSelected ? "active" : ""} ${isLatestClosed ? "closed-highlight" : ""}" data-action="select-week" data-week-id="${escHtml(w.week_id)}">${escHtml(w.label)} (${escHtml(weekStateLabel(w.state))}${tag})</button>`;
+    })
+    .join("");
+
+  const s = activeWeek.summary || {};
+  const sp = s.spread || {};
+  const tot = s.total || {};
+  const ml = s.ml || {};
+  const cb = s.combos || {};
+
+  const preNotice = activeWeek.pre_calibration_count > 0
+    ? `<div class="weekly-notice">本週含 ${activeWeek.pre_calibration_count} 場 12/17 校準前舊紀錄（已於下方標註），主 KPI 統計已排除舊紀錄。</div>`
+    : "";
+
+  const kpiBlock = (title, isPrimary, settledTxt, modTrack, pmTrack, extraLine) => `
+    <div class="weekly-kpi-card ${isPrimary ? "primary-kpi" : ""}">
+      <div class="line-box-head">
+        <strong>${escHtml(title)}</strong>
+        <span class="mono small muted">${escHtml(settledTxt)}</span>
+      </div>
+      <div class="mono small">
+        <div>vs Model：${modTrack.wins ?? 0}-${modTrack.losses ?? 0}-${modTrack.pushes ?? 0} · <strong>${fmtUnits(modTrack.net_u)}</strong> · ROI <span class="${(modTrack.roi || 0) > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(modTrack.roi)}</span></div>
+        ${pmTrack ? `<div>vs PM：${pmTrack.wins ?? 0}-${pmTrack.losses ?? 0}-${pmTrack.pushes ?? 0} · <strong>${fmtUnits(pmTrack.net_u)}</strong> · ROI <span class="${(pmTrack.roi || 0) > 0 ? "ev-pos" : "ev-neg"}">${fmtSignedPct(pmTrack.roi)}</span></div>` : ""}
+        <div class="muted">${escHtml(extraLine)}</div>
+      </div>
+    </div>
+  `;
+
+  const kpisHtml = `
+    <div class="weekly-kpi-grid">
+      ${kpiBlock("讓分 (Spread)", true, `完賽 ${sp.settled ?? 0} · 走水 ${sp.pushes ?? 0} · 待結 ${activeWeek.pending_count ?? 0}`, sp.ev_vs_model || {}, sp.ev_vs_pm || {}, `Brier ${sp.brier ?? "--"}`)}
+      ${kpiBlock("大小分 (Total)", true, `完賽 ${tot.settled ?? 0} · 走水 ${tot.pushes ?? 0} · 待結 ${activeWeek.pending_count ?? 0}`, tot.ev_vs_model || {}, null, `Brier ${tot.brier ?? "--"}`)}
+      ${kpiBlock("獨贏 (ML)", false, `完賽 ${ml.settled ?? 0}`, ml.ev_vs_model || {}, ml.ev_vs_pm || {}, `CLV ${fmtSignedPct(ml.avg_clv_model)} · Brier ${ml.brier ?? "--"}`)}
+      ${kpiBlock("推薦串關 (Combos)", false, `已結 ${cb.bets ?? 0} · 待結 ${cb.pending ?? 0}`, cb, null, "僅追蹤已記錄 recommended_combos")}
+    </div>
+  `;
+
+  const filters = [
+    ["ALL", "全部"],
+    ["SPREAD", "讓分"],
+    ["TOTAL", "大小分"],
+    ["ML", "獨贏"],
+    ["COMBO", "組合"],
+  ];
+  const filterHtml = filters
+    .map(([val, lbl]) => `<button type="button" class="filter-pill ${weeklyMarketFilter === val ? "active" : ""}" data-action="weekly-filter" data-market="${val}">${lbl}</button>`)
+    .join("");
+
+  const recs = (activeWeek.records || []).filter((r) => weeklyMarketFilter === "ALL" || r.market === weeklyMarketFilter);
+  const rowsHtml = recs.length
+    ? recs
+        .map(
+          (r) => `
+        <tr class="mono">
+          <td>${escHtml(r.start_hkt)}</td>
+          <td>${escHtml(r.matchup)}${r.pre_calibration ? ' <span class="badge badge-muted">校準前</span>' : ""}</td>
+          <td>${escHtml(r.pick_label)} <span class="muted">(${escHtml(r.track)})</span></td>
+          <td>${r.odds ? Number(r.odds).toFixed(2) : "--"}</td>
+          <td>${escHtml(r.score || "--")}</td>
+          <td>${resultBadge(r.result)}</td>
+          <td class="${(r.pnl_u || 0) > 0 ? "ev-pos" : ""}">${r.stake_u > 0 ? fmtUnits(r.pnl_u) : "--"}</td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="7" class="empty-cell">此篩選條件下無紀錄</td></tr>`;
+
+  bodyEl.innerHTML = `
+    <div class="week-switcher">${switcherHtml}</div>
+    ${preNotice}
+    ${kpisHtml}
+    <details open>
+      <summary style="cursor:pointer;font-weight:600;margin-bottom:10px;">展開過往明細（${recs.length} 筆）</summary>
+      <div class="filter-pills">${filterHtml}</div>
+      <div class="table-wrap">
+        <table class="data-table compact">
+          <thead>
+            <tr>
+              <th>HKT 時間</th>
+              <th>對陣</th>
+              <th>盤口／方向</th>
+              <th>賠率</th>
+              <th>賽果</th>
+              <th>結果</th>
+              <th>盈虧 (u)</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </details>
+  `;
+}
+
 function renderAll() {
   renderTopStatus();
   renderCombosSection();
   renderGamesList();
+  renderWeeklyHistory();
 }
 
 async function loadAll() {
@@ -571,6 +760,17 @@ async function loadAll() {
     document.getElementById("combos-body").innerHTML = `<div class="empty-state">讀取失敗：${escHtml(err.message)}</div>`;
     document.getElementById("games-list").innerHTML = `<div class="empty-state">讀取失敗：${escHtml(err.message)}</div>`;
   }
+
+  try {
+    const weeklyResp = await fetch("./data/weekly_history.json", { cache: "no-cache" });
+    if (!weeklyResp.ok) throw new Error(`HTTP ${weeklyResp.status}`);
+    weeklyData = await weeklyResp.json();
+    weeklyError = null;
+  } catch (err) {
+    weeklyData = null;
+    weeklyError = err.message;
+  }
+  renderWeeklyHistory();
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -583,7 +783,24 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     renderCombosSection();
     renderGamesList();
+    renderWeeklyHistory();
   });
+
+  document.getElementById("weekly-history-body").addEventListener("click", (e) => {
+    const wBtn = e.target.closest("button[data-action='select-week']");
+    if (wBtn) {
+      selectedWeekId = wBtn.dataset.weekId;
+      renderWeeklyHistory();
+      return;
+    }
+    const fBtn = e.target.closest("button[data-action='weekly-filter']");
+    if (fBtn) {
+      weeklyMarketFilter = fBtn.dataset.market;
+      renderWeeklyHistory();
+    }
+  });
+
+  setInterval(updateWeeklyCountdown, 60000);
 
   ["filter-pos-ev", "filter-high-liq", "filter-hide-inj-risk"].forEach((id) => {
     document.getElementById(id).addEventListener("change", renderGamesList);

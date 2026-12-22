@@ -21,6 +21,7 @@ if str(SRC_DIR) not in sys.path:
 from engine.backtest import settle_snapshots
 from engine.devig import american_to_decimal, devig_power, evaluate_markets
 from engine.model import fetch_team_schedule_history, predict_game
+from engine.weekly_history import build_weekly_history, record_combos_to_ledger
 from fetchers.espn import fetch_espn_games
 from fetchers.kalshi import fetch_kalshi_nba
 from fetchers.odds_scraper import fetch_yahoo_odds
@@ -35,6 +36,8 @@ logger = logging.getLogger("build_snapshot")
 TEAMS_CONFIG_PATH = PROJECT_ROOT / "config" / "nba_teams.json"
 OUTPUT_PATH = PROJECT_ROOT / "public" / "data" / "today.json"
 HISTORY_OUTPUT_PATH = PROJECT_ROOT / "public" / "data" / "history_stats.json"
+WEEKLY_HISTORY_PATH = PROJECT_ROOT / "public" / "data" / "weekly_history.json"
+COMBO_LEDGER_PATH = PROJECT_ROOT / "data" / "combo_ledger.json"
 SNAPSHOTS_DIR = PROJECT_ROOT / "data" / "snapshots"
 
 
@@ -992,7 +995,24 @@ def build_snapshot(*, force: bool = False) -> dict[str, Any]:
                 fetch_missing_scores=True,
             )
 
+    record_combos_to_ledger(
+        recommended_combos,
+        COMBO_LEDGER_PATH,
+        now_utc_iso,
+        slate_date_et,
+        unified_games,
+    )
+    weekly = build_weekly_history(
+        SNAPSHOTS_DIR,
+        WEEKLY_HISTORY_PATH,
+        ledger_path=COMBO_LEDGER_PATH,
+        fetch_missing_scores=True,
+        now_utc=now_utc,
+    )
+
     snapshot["history_sample_size"] = history_stats["sample_size"]
+    snapshot["weekly_changed"] = bool(weekly.get("_changed"))
+    snapshot["weekly_sha256"] = weekly.get("_sha256", "")
     snapshot["content_changed"] = changed
     snapshot["content_sha256"] = content_hash
     return snapshot
@@ -1034,4 +1054,8 @@ if __name__ == "__main__":
         f"parlays_2={len(rc.get('parlays_2', []))}, "
         f"parlays_3={len(rc.get('parlays_3', []))}, "
         f"watchlist={len(rc.get('watchlist', []))}"
+    )
+    print(
+        f"  weekly_history: {'updated' if snap.get('weekly_changed') else 'unchanged (skipped write)'} | "
+        f"SHA256={snap.get('weekly_sha256', '')[:12]}"
     )
